@@ -667,7 +667,41 @@ export function renderDrawing(
       break;
     }
 
-    case 'speed_fan':
+    case 'speed_fan': {
+      const ratios = [0.25, 0.382, 0.5, 0.618, 0.75, 1];
+      const dx = p1.x - p0.x || 80;
+      const dy = p1.y - p0.y || -60;
+      const scale = Math.max(2.5, mapper.paneWidth / Math.max(60, Math.abs(dx)));
+
+      // Bounding box dashed outline
+      ctx.save();
+      ctx.setLineDash([3, 3]);
+      ctx.globalAlpha = 0.35;
+      ctx.strokeRect(Math.min(p0.x, p1.x), Math.min(p0.y, p1.y), Math.abs(dx), Math.abs(dy));
+      ctx.restore();
+
+      ctx.font = '500 9.5px "JetBrains Mono", monospace';
+      ratios.forEach((r, idx) => {
+        const col = DEFAULT_FIB_LEVELS[idx % DEFAULT_FIB_LEVELS.length].color;
+        ctx.strokeStyle = col;
+        ctx.fillStyle = col;
+        // Price-axis fan ray through (p1.x, p0.y + dy * r)
+        ctx.beginPath();
+        ctx.moveTo(p0.x, p0.y);
+        ctx.lineTo(p0.x + dx * scale, p0.y + dy * r * scale);
+        ctx.stroke();
+        ctx.fillText(`${r}`, p1.x + (dx >= 0 ? 4 : -26), p0.y + dy * r + 3);
+        // Time-axis fan ray through (p0.x + dx * r, p1.y)
+        if (r < 1) {
+          ctx.beginPath();
+          ctx.moveTo(p0.x, p0.y);
+          ctx.lineTo(p0.x + dx * r * scale, p0.y + dy * scale);
+          ctx.stroke();
+        }
+      });
+      break;
+    }
+
     case 'gann_fan':
     case 'pitchfan': {
       const ratios = d.type === 'gann_fan' ? [0.125, 0.25, 0.333, 0.5, 1, 2, 3, 4, 8] : [0.25, 0.382, 0.5, 0.618, 0.75, 1];
@@ -742,19 +776,31 @@ export function renderDrawing(
       const w = Math.max(20, Math.abs(p1.x - p0.x));
       const h = d.type === 'gann_square_fixed' ? w : Math.max(20, Math.abs(p1.y - p0.y));
       ctx.strokeRect(x, y, w, h);
-      [0.25, 0.5, 0.75].forEach((r) => {
+      const gridRatios = d.type === 'gann_box' ? [0.25, 0.382, 0.5, 0.618, 0.75] : [0.25, 0.5, 0.75];
+      gridRatios.forEach((r, idx) => {
+        ctx.save();
+        ctx.strokeStyle = idx === 2 ? d.style.color : DEFAULT_FIB_LEVELS[idx % DEFAULT_FIB_LEVELS.length].color;
+        ctx.globalAlpha = idx === 2 ? 0.75 : 0.45;
         ctx.beginPath();
         ctx.moveTo(x + w * r, y);
         ctx.lineTo(x + w * r, y + h);
         ctx.moveTo(x, y + h * r);
         ctx.lineTo(x + w, y + h * r);
         ctx.stroke();
+        ctx.restore();
       });
       ctx.beginPath();
       ctx.moveTo(x, y);
       ctx.lineTo(x + w, y + h);
       ctx.moveTo(x, y + h);
       ctx.lineTo(x + w, y);
+      if (d.type !== 'gann_box') {
+        ctx.moveTo(x, y + h / 2);
+        ctx.lineTo(x + w / 2, y);
+        ctx.lineTo(x + w, y + h / 2);
+        ctx.lineTo(x + w / 2, y + h);
+        ctx.lineTo(x, y + h / 2);
+      }
       ctx.stroke();
       break;
     }
@@ -793,6 +839,55 @@ export function renderDrawing(
           ctx.fill();
         }
         ctx.globalAlpha = 1;
+
+        // Dashed harmonic legs + Fibonacci ratios
+        ctx.save();
+        ctx.setLineDash([3, 3]);
+        ctx.globalAlpha = 0.65;
+        ctx.beginPath();
+        ctx.moveTo(pts[0].x, pts[0].y);
+        ctx.lineTo(pts[2].x, pts[2].y);
+        if (pts.length >= 4) {
+          ctx.moveTo(pts[1].x, pts[1].y);
+          ctx.lineTo(pts[3].x, pts[3].y);
+        }
+        if (pts.length >= 5) {
+          ctx.moveTo(pts[2].x, pts[2].y);
+          ctx.lineTo(pts[4].x, pts[4].y);
+        }
+        ctx.stroke();
+        ctx.restore();
+
+        ctx.font = '600 9px "JetBrains Mono", monospace';
+        const xa = Math.abs(pts[1].raw.price - pts[0].raw.price);
+        const ab = Math.abs(pts[2].raw.price - pts[1].raw.price);
+        if (xa > 0) {
+          ctx.fillText((ab / xa).toFixed(3), (pts[0].x + pts[2].x) / 2, (pts[0].y + pts[2].y) / 2 - 4);
+        }
+        if (pts.length >= 4 && ab > 0) {
+          const bc = Math.abs(pts[3].raw.price - pts[2].raw.price);
+          ctx.fillText((bc / ab).toFixed(3), (pts[1].x + pts[3].x) / 2, (pts[1].y + pts[3].y) / 2 - 4);
+        }
+        if (pts.length >= 5 && xa > 0) {
+          const ad = Math.abs(pts[4].raw.price - pts[1].raw.price);
+          ctx.fillText((ad / xa).toFixed(3), (pts[2].x + pts[4].x) / 2, (pts[2].y + pts[4].y) / 2 - 4);
+        }
+      }
+
+      if (d.type === 'head_shoulders' && pts.length >= 4) {
+        // Draw extended neckline through N1 (pts[1]) and N2 (pts[3])
+        const n1 = pts[1];
+        const n2 = pts[3];
+        const dx = n2.x - n1.x || 1;
+        const dy = n2.y - n1.y;
+        ctx.save();
+        ctx.setLineDash([5, 4]);
+        ctx.strokeStyle = '#F59E0B';
+        ctx.beginPath();
+        ctx.moveTo(n1.x - dx * 0.4, n1.y - dy * 0.4);
+        ctx.lineTo(n2.x + dx * 0.8, n2.y + dy * 0.8);
+        ctx.stroke();
+        ctx.restore();
       }
 
       const labels =
@@ -983,14 +1078,29 @@ export function renderDrawing(
 
     case 'ghost_feed': {
       ctx.save();
-      ctx.setLineDash([4, 3]);
-      ctx.beginPath();
-      ctx.moveTo(pts[0].x, pts[0].y);
-      for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
-      ctx.stroke();
-      ctx.font = '600 10px "DM Sans", sans-serif';
-      ctx.fillStyle = '#F59E0B';
-      ctx.fillText('Ghost Feed (Not Real)', pts[0].x + 6, pts[0].y - 8);
+      ctx.globalAlpha = 0.52;
+      for (let s = 1; s < pts.length; s++) {
+        const a = pts[s - 1];
+        const b = pts[s];
+        const steps = Math.max(4, Math.min(18, Math.round(Math.hypot(b.x - a.x, b.y - a.y) / 14)));
+        for (let k = 0; k < steps; k++) {
+          const t0 = k / steps;
+          const t1 = (k + 1) / steps;
+          const cx = a.x + (b.x - a.x) * ((t0 + t1) / 2);
+          const openY = a.y + (b.y - a.y) * t0 + Math.sin(k * 1.9 + s) * 6;
+          const closeY = a.y + (b.y - a.y) * t1 + Math.cos(k * 2.3 + s) * 6;
+          const highY = Math.min(openY, closeY) - 4 - ((k * 3) % 5);
+          const lowY = Math.max(openY, closeY) + 4 + ((k * 2) % 5);
+          const bull = closeY <= openY;
+          ctx.strokeStyle = bull ? '#089981' : '#F23645';
+          ctx.fillStyle = bull ? '#089981' : '#F23645';
+          ctx.beginPath();
+          ctx.moveTo(cx, highY);
+          ctx.lineTo(cx, lowY);
+          ctx.stroke();
+          ctx.fillRect(cx - 2.5, Math.min(openY, closeY), 5, Math.max(2, Math.abs(closeY - openY)));
+        }
+      }
       ctx.restore();
       break;
     }
@@ -1063,22 +1173,40 @@ export function renderDrawing(
           const yTop = mapper.priceToY(bk.priceHigh);
           const yBot = mapper.priceToY(bk.priceLow);
           const h = Math.max(2, yBot - yTop - 1);
+          const midP = (bk.priceHigh + bk.priceLow) / 2;
+          const inVA = midP >= vp.valPrice && midP <= vp.vahPrice;
           const wB = vp.maxVol > 0 ? (bk.buyVol / vp.maxVol) * maxBarW : 0;
           const wS = vp.maxVol > 0 ? (bk.sellVol / vp.maxVol) * maxBarW : 0;
-          ctx.fillStyle = 'rgba(8, 153, 129, 0.35)';
+          ctx.fillStyle = inVA ? 'rgba(8, 153, 129, 0.45)' : 'rgba(8, 153, 129, 0.18)';
           ctx.fillRect(startX, yTop, wB, h);
-          ctx.fillStyle = 'rgba(242, 54, 69, 0.35)';
+          ctx.fillStyle = inVA ? 'rgba(242, 54, 69, 0.45)' : 'rgba(242, 54, 69, 0.18)';
           ctx.fillRect(startX + wB, yTop, wS, h);
         }
         const pocY = mapper.priceToY(vp.pocPrice);
+        const vahY = mapper.priceToY(vp.vahPrice);
+        const valY = mapper.priceToY(vp.valPrice);
+
+        ctx.save();
+        ctx.strokeStyle = 'rgba(41, 98, 255, 0.55)';
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.moveTo(startX, vahY);
+        ctx.lineTo(endX, vahY);
+        ctx.moveTo(startX, valY);
+        ctx.lineTo(endX, valY);
+        ctx.stroke();
+
+        ctx.setLineDash([]);
         ctx.strokeStyle = '#F59E0B';
+        ctx.lineWidth = 1.5;
         ctx.beginPath();
         ctx.moveTo(startX, pocY);
         ctx.lineTo(endX, pocY);
         ctx.stroke();
-        ctx.font = '600 9.5px "DM Sans", sans-serif';
+        ctx.font = '600 9.5px "JetBrains Mono", monospace';
         ctx.fillStyle = '#F59E0B';
-        ctx.fillText('VP (Approx)', startX + 4, pocY - 4);
+        ctx.fillText(`POC ${formatPrice(vp.pocPrice, mapper.precision)}`, startX + 4, pocY - 4);
+        ctx.restore();
       }
       break;
     }
@@ -1268,12 +1396,49 @@ export function renderDrawing(
       break;
     }
 
+    case 'callout': {
+      const label = d.text || 'Callout';
+      ctx.font = `500 ${d.style.fontSize || 12}px "DM Sans", sans-serif`;
+      const boxW = ctx.measureText(label).width + 18;
+      const boxH = 26;
+      const bx = pts.length >= 2 ? p1.x : p0.x + 28;
+      const by = pts.length >= 2 ? p1.y - boxH / 2 : p0.y - 36;
+      ctx.fillStyle = mapper.isDark ? '#191F2D' : '#FFFFFF';
+      ctx.strokeStyle = d.style.color;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.roundRect(bx, by, boxW, boxH, 5);
+      ctx.fill();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(p0.x, p0.y);
+      ctx.lineTo(bx + 10, by + boxH / 2);
+      ctx.stroke();
+      ctx.fillStyle = d.style.color;
+      ctx.fillText(label, bx + 9, by + 17);
+      break;
+    }
+
+    case 'pin': {
+      ctx.fillStyle = d.style.color;
+      ctx.beginPath();
+      ctx.arc(p0.x, p0.y - 14, 5.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(p0.x, p0.y - 8);
+      ctx.lineTo(p0.x, p0.y);
+      ctx.stroke();
+      if (d.text) {
+        ctx.font = '600 11px "DM Sans", sans-serif';
+        ctx.fillText(d.text, p0.x + 10, p0.y - 10);
+      }
+      break;
+    }
+
     case 'text':
     case 'anchored_text':
     case 'note':
     case 'anchored_note':
-    case 'pin':
-    case 'callout':
     case 'comment':
     case 'signpost':
     case 'price_label':
@@ -1288,6 +1453,12 @@ export function renderDrawing(
       const boxW = metrics.width + padX * 2;
       const boxH = 24;
       const boxed = d.type !== 'text' && d.type !== 'anchored_text';
+      if (d.type === 'signpost') {
+        ctx.beginPath();
+        ctx.moveTo(p0.x, p0.y + 18);
+        ctx.lineTo(p0.x, p0.y - boxH);
+        ctx.stroke();
+      }
       if (boxed) {
         ctx.fillStyle = mapper.isDark ? '#191F2D' : '#FFFFFF';
         ctx.strokeStyle = d.style.color;
@@ -1391,7 +1562,14 @@ export function renderTradingLines(
   positions: PaperPosition[],
   orders: PaperOrder[],
   alerts: PriceAlert[],
-  currentPrice: number
+  currentPrice: number,
+  options?: {
+    showPositions?: boolean;
+    showOrders?: boolean;
+    showAlertLines?: boolean;
+    onlyActiveAlerts?: boolean;
+    alertLineColor?: string;
+  }
 ) {
   ctx.save();
   ctx.font = '600 10px "JetBrains Mono", monospace';
@@ -1422,30 +1600,38 @@ export function renderTradingLines(
     ctx.fillText(label, x + 7, y + 3.5);
   };
 
-  for (const pos of positions) {
-    const pnl =
-      pos.side === 'long'
-        ? (currentPrice - pos.entryPrice) * pos.qty
-        : (pos.entryPrice - currentPrice) * pos.qty;
-    const sign = pnl >= 0 ? '+' : '-';
-    const col = pos.side === 'long' ? '#2962FF' : '#F59E0B';
-    drawTagLine(pos.entryPrice, col, `${pos.side.toUpperCase()} ${pos.qty} · ${sign}$${Math.abs(pnl).toFixed(2)}`);
-    if (pos.takeProfit) {
-      drawTagLine(pos.takeProfit, '#089981', `TP ${formatPrice(pos.takeProfit, mapper.precision)}`, true);
-    }
-    if (pos.stopLoss) {
-      drawTagLine(pos.stopLoss, '#F23645', `SL ${formatPrice(pos.stopLoss, mapper.precision)}`, true);
+  if (options?.showPositions !== false) {
+    for (const pos of positions) {
+      const pnl =
+        pos.side === 'long'
+          ? (currentPrice - pos.entryPrice) * pos.qty
+          : (pos.entryPrice - currentPrice) * pos.qty;
+      const sign = pnl >= 0 ? '+' : '-';
+      const col = pos.side === 'long' ? '#2962FF' : '#F59E0B';
+      drawTagLine(pos.entryPrice, col, `${pos.side.toUpperCase()} ${pos.qty} · ${sign}$${Math.abs(pnl).toFixed(2)}`);
+      if (pos.takeProfit) {
+        drawTagLine(pos.takeProfit, '#089981', `TP ${formatPrice(pos.takeProfit, mapper.precision)}`, true);
+      }
+      if (pos.stopLoss) {
+        drawTagLine(pos.stopLoss, '#F23645', `SL ${formatPrice(pos.stopLoss, mapper.precision)}`, true);
+      }
     }
   }
 
-  for (const ord of orders) {
-    if (ord.status !== 'pending' || !ord.limitPrice) continue;
-    drawTagLine(ord.limitPrice, '#8B5CF6', `${ord.type.toUpperCase()} ${ord.side.toUpperCase()} ${ord.qty}`, true);
+  if (options?.showOrders !== false) {
+    for (const ord of orders) {
+      if (ord.status !== 'pending' || !ord.limitPrice) continue;
+      drawTagLine(ord.limitPrice, '#8B5CF6', `${ord.type.toUpperCase()} ${ord.side.toUpperCase()} ${ord.qty}`, true);
+    }
   }
 
-  for (const al of alerts) {
-    if (!al.active || al.source === 'indicator' || al.condition.startsWith('rsi_')) continue;
-    drawTagLine(al.targetPrice, '#D97706', `Alert ${formatPrice(al.targetPrice, mapper.precision)}`, true);
+  if (options?.showAlertLines !== false) {
+    const alColor = options?.alertLineColor || '#D97706';
+    for (const al of alerts) {
+      if (options?.onlyActiveAlerts !== false && !al.active) continue;
+      if (al.source === 'indicator' || al.condition.startsWith('rsi_')) continue;
+      drawTagLine(al.targetPrice, alColor, `Alert ${formatPrice(al.targetPrice, mapper.precision)}`, true);
+    }
   }
 
   ctx.restore();

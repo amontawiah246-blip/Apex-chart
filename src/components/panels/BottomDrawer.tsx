@@ -12,6 +12,7 @@ import {
   RotateCcw,
   Search,
   Settings2,
+  Terminal,
   Trash2,
   TrendingUp,
   Wallet,
@@ -31,7 +32,7 @@ import type {
   TickerSnapshot,
 } from '../../types/trading';
 import { fetchBinance24hTickers, fetchBinanceKlines } from '../../services/binanceApi';
-import { fetchDerivOlderCandles, fetchDerivSymbols } from '../../services/derivApi';
+import { fetchDerivDailyStats, fetchDerivOlderCandles, fetchDerivSymbols } from '../../services/derivApi';
 import { calcRSI, calcSMA } from '../../engine/indicators';
 import { runStrategyInWorker } from '../../engine/pineRuntime';
 import {
@@ -144,6 +145,13 @@ export const BottomDrawer: React.FC<BottomDrawerProps> = ({
   const [scriptSubView, setScriptSubView] = useState<'editor' | 'report' | 'trades' | 'props'>('editor');
   const [backtestResult, setBacktestResult] = useState<PineExecutionResult | null>(null);
   const [backtesting, setBacktesting] = useState(false);
+  const [pineConsoleOpen, setPineConsoleOpen] = useState(false);
+  const [pineLogs, setPineLogs] = useState<string[]>([
+    'Pine Runtime ready. Edit indicator or strategy code and click "Add to Chart" or "Run Backtest".',
+  ]);
+  const [scriptMenuOpen, setScriptMenuOpen] = useState(false);
+  const [renamingScript, setRenamingScript] = useState(false);
+  const [renameDraft, setRenameDraft] = useState('');
 
   useEffect(() => {
     if (selectedScript) {
@@ -165,6 +173,10 @@ export const BottomDrawer: React.FC<BottomDrawerProps> = ({
   const [sortCol, setSortCol] = useState<'quoteVolume24h' | 'changePercent24h' | 'lastPrice'>('quoteVolume24h');
   const [sortAsc, setSortAsc] = useState(false);
   const [techCache, setTechCache] = useState<Record<string, ScreenerTechCache>>({});
+  const [derivStatsCache, setDerivStatsCache] = useState<
+    Record<string, { lastPrice: number; changePercent: number }>
+  >({});
+  const derivStatsLoadingRef = useRef(new Set<string>());
   const techLoadingRef = useRef(new Set<string>());
   const [newScreenName, setNewScreenName] = useState('');
 
@@ -271,6 +283,15 @@ export const BottomDrawer: React.FC<BottomDrawerProps> = ({
           tick
         );
         setBacktestResult(res);
+        setPineLogs((prev) => [
+          ...prev.slice(-19),
+          res.error
+            ? `[ERROR] ${res.error}`
+            : `[OK] Executed "${updated.name}" on ${bars.length} bars of ${activeSlot.symbol}: ${res.plots.length} plots${
+                res.strategy ? `, ${res.strategy.totalTrades} trades (${res.strategy.netProfit >= 0 ? '+' : ''}${formatCurrency(res.strategy.netProfit)})` : ''
+              }`,
+        ]);
+        if (res.error) setPineConsoleOpen(true);
         if (res.isStrategy && !res.error) setScriptSubView('report');
       }
     } finally {
@@ -296,18 +317,21 @@ export const BottomDrawer: React.FC<BottomDrawerProps> = ({
       precision: t.precision,
     }));
 
-    const derivRows = derivList.map((d) => ({
-      provider: 'deriv' as ProviderId,
-      symbol: d.symbol,
-      displayName: d.displayName,
-      category: d.category,
-      lastPrice: latestPrices[`deriv:${d.symbol}`] || 0,
-      changePercent24h: 0,
-      high24h: 0,
-      low24h: 0,
-      quoteVolume24h: 0,
-      precision: d.precision,
-    }));
+    const derivRows = derivList.map((d) => {
+      const ds = derivStatsCache[d.symbol];
+      return {
+        provider: 'deriv' as ProviderId,
+        symbol: d.symbol,
+        displayName: d.displayName,
+        category: d.category,
+        lastPrice: latestPrices[`deriv:${d.symbol}`] || ds?.lastPrice || 0,
+        changePercent24h: ds?.changePercent ?? 0,
+        high24h: 0,
+        low24h: 0,
+        quoteVolume24h: 0,
+        precision: d.precision,
+      };
+    });
 
     let combined =
       screenerMarket === 'binance'
@@ -357,11 +381,33 @@ export const BottomDrawer: React.FC<BottomDrawerProps> = ({
     sortCol,
     sortAsc,
     latestPrices,
+    derivStatsCache,
   ]);
 
-  // Lazy-fetch RSI(14) & SMA(20)/SMA(50) for visible Binance screener rows when technical filter is active or drawer open
+  // Lazy-fetch Deriv 24h stats + RSI(14) & SMA(20)/SMA(50) for visible screener rows
   useEffect(() => {
     if (!open || activeTab !== 'screener') return;
+
+    const derivTargets = prefilteredScreenerRows
+      .filter((r) => r.provider === 'deriv')
+      .slice(0, 12);
+    for (const row of derivTargets) {
+      if (derivStatsCache[row.symbol] || derivStatsLoadingRef.current.has(row.symbol)) continue;
+      derivStatsLoadingRef.current.add(row.symbol);
+      fetchDerivDailyStats(row.symbol)
+        .then((st) => {
+          if (!st) return;
+          setDerivStatsCache((prev) => ({
+            ...prev,
+            [row.symbol]: { lastPrice: st.lastPrice, changePercent: st.changePercent },
+          }));
+        })
+        .catch(() => {})
+        .finally(() => {
+          derivStatsLoadingRef.current.delete(row.symbol);
+        });
+    }
+
     const needTech = rsiFilter !== 'any' || maCrossFilter !== 'any';
     const targets = prefilteredScreenerRows
       .filter((r) => r.provider === 'binance')
@@ -394,7 +440,7 @@ export const BottomDrawer: React.FC<BottomDrawerProps> = ({
           techLoadingRef.current.delete(cacheKey);
         });
     }
-  }, [open, activeTab, prefilteredScreenerRows, rsiFilter, maCrossFilter, techCache]);
+  }, [open, activeTab, prefilteredScreenerRows, rsiFilter, maCrossFilter, techCache, derivStatsCache]);
 
   const filteredScreenerRows = useMemo(() => {
     if (rsiFilter === 'any' && maCrossFilter === 'any') return prefilteredScreenerRows;
@@ -1020,17 +1066,93 @@ export const BottomDrawer: React.FC<BottomDrawerProps> = ({
             <div className="h-full flex flex-col overflow-hidden">
               <div className="h-9 flex items-center justify-between px-3 border-b border-slate-200 dark:border-[#1E2634] shrink-0 overflow-x-auto no-scrollbar gap-2">
                 <div className="flex items-center gap-2 shrink-0">
-                  <select
-                    value={selectedScript?.id || ''}
-                    onChange={(e) => setSelectedScriptId(e.target.value)}
-                    className="px-2 py-1 text-xs rounded border border-slate-200 dark:border-[#1E2634] bg-slate-50 dark:bg-[#0B0E14] text-slate-900 dark:text-white"
-                  >
-                    {customScripts.map((sc) => (
-                      <option key={sc.id} value={sc.id}>
-                        {sc.name}
-                      </option>
-                    ))}
-                  </select>
+                  {renamingScript && selectedScript ? (
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        if (renameDraft.trim()) {
+                          onSaveScript({
+                            ...selectedScript,
+                            name: renameDraft.trim(),
+                            code: codeDraft,
+                            updatedAt: Date.now(),
+                          });
+                        }
+                        setRenamingScript(false);
+                      }}
+                      className="flex items-center gap-1"
+                    >
+                      <input
+                        autoFocus
+                        type="text"
+                        value={renameDraft}
+                        onChange={(e) => setRenameDraft(e.target.value)}
+                        className="px-2 py-0.5 text-xs rounded border border-[#2962FF] bg-slate-50 dark:bg-[#0B0E14]"
+                      />
+                      <button type="submit" className="px-2 py-0.5 text-xs rounded bg-[#2962FF] text-white">
+                        Save
+                      </button>
+                    </form>
+                  ) : (
+                    <div className="relative flex items-center gap-1">
+                      <select
+                        value={selectedScript?.id || ''}
+                        onChange={(e) => setSelectedScriptId(e.target.value)}
+                        className="px-2 py-1 text-xs font-medium rounded border border-slate-200 dark:border-[#1E2634] bg-slate-50 dark:bg-[#0B0E14] text-slate-900 dark:text-white"
+                      >
+                        {customScripts.map((sc) => (
+                          <option key={sc.id} value={sc.id}>
+                            {sc.name}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => setScriptMenuOpen((v) => !v)}
+                        className="px-1.5 py-1 text-xs rounded border border-slate-200 dark:border-[#1E2634] text-slate-500 hover:text-slate-900 dark:hover:text-white"
+                        title="Script actions"
+                      >
+                        ▾
+                      </button>
+                      {scriptMenuOpen && selectedScript && (
+                        <div className="absolute left-0 top-8 z-30 w-40 rounded-lg border border-slate-200 dark:border-[#2A3447] bg-white dark:bg-[#191F2D] shadow-xl py-1 text-xs">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onSaveScript({ ...selectedScript, code: codeDraft, updatedAt: Date.now() });
+                              setPineLogs((p) => [...p.slice(-19), `[SAVED] ${selectedScript.name}`]);
+                              setScriptMenuOpen(false);
+                            }}
+                            className="w-full text-left px-3 py-1.5 hover:bg-slate-100 dark:hover:bg-[#232B3D]"
+                          >
+                            Save
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRenameDraft(selectedScript.name);
+                              setRenamingScript(true);
+                              setScriptMenuOpen(false);
+                            }}
+                            className="w-full text-left px-3 py-1.5 hover:bg-slate-100 dark:hover:bg-[#232B3D]"
+                          >
+                            Rename
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onCreateScript();
+                              setScriptMenuOpen(false);
+                            }}
+                            className="w-full text-left px-3 py-1.5 hover:bg-slate-100 dark:hover:bg-[#232B3D]"
+                          >
+                            Create new
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
                   <button
                     type="button"
                     onClick={onCreateScript}
@@ -1065,12 +1187,29 @@ export const BottomDrawer: React.FC<BottomDrawerProps> = ({
                 </div>
 
                 <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setPineConsoleOpen((v) => !v)}
+                    title="Toggle Pine Console"
+                    className={`flex items-center gap-1 px-2 py-1 text-xs rounded border ${
+                      pineConsoleOpen
+                        ? 'border-[#2962FF] bg-[#2962FF]/15 text-[#2962FF]'
+                        : 'border-slate-200 dark:border-[#2A3447] text-slate-500 dark:text-[#8A94A6]'
+                    }`}
+                  >
+                    <Terminal className="w-3 h-3" />
+                    <span className="hidden sm:inline">Console</span>
+                  </button>
                   {selectedScript && (
                     <button
                       type="button"
                       onClick={() => {
                         onSaveScript({ ...selectedScript, code: codeDraft, updatedAt: Date.now() });
                         onToggleScriptOnSlot(selectedScript.id, activeSlot.id);
+                        setPineLogs((p) => [
+                          ...p.slice(-19),
+                          `[${isScriptEnabledOnActive ? 'REMOVED' : 'APPLIED'}] "${selectedScript.name}" on ${activeSlot.symbol}`,
+                        ]);
                       }}
                       className={`px-2.5 py-1 text-xs font-medium rounded border transition-colors ${
                         isScriptEnabledOnActive
@@ -1093,20 +1232,40 @@ export const BottomDrawer: React.FC<BottomDrawerProps> = ({
                 </div>
               </div>
 
-              <div className="flex-1 overflow-auto p-2.5">
+              <div className="flex-1 overflow-auto p-2.5 flex flex-col gap-2">
                 {scriptSubView === 'editor' && (
-                  <div className="h-full flex flex-col gap-1.5">
+                  <div className="flex-1 flex flex-col gap-1.5 min-h-0">
                     {backtestResult?.error && (
                       <div className="px-2.5 py-1 rounded bg-[#F23645]/15 text-[#F23645] text-xs font-mono-tabular">
                         Script Error: {backtestResult.error}
                       </div>
                     )}
-                    <textarea
-                      value={codeDraft}
-                      onChange={(e) => setCodeDraft(e.target.value)}
-                      spellCheck={false}
-                      className="flex-1 w-full p-2.5 rounded border border-slate-200 dark:border-[#1E2634] bg-slate-50 dark:bg-[#0B0E14] text-slate-900 dark:text-slate-100 font-mono-tabular text-xs leading-relaxed resize-none focus:outline-none focus:border-[#2962FF]"
-                    />
+                    <div className="flex-1 flex rounded border border-slate-200 dark:border-[#1E2634] bg-slate-50 dark:bg-[#0B0E14] overflow-hidden min-h-0">
+                      <div
+                        aria-hidden="true"
+                        className="w-10 py-2.5 px-1.5 text-right font-mono-tabular text-xs leading-relaxed text-slate-400 dark:text-slate-600 bg-slate-100/70 dark:bg-[#131722] border-r border-slate-200 dark:border-[#1E2634] select-none overflow-hidden"
+                      >
+                        {codeDraft.split('\n').map((_, idx) => (
+                          <div key={idx}>{idx + 1}</div>
+                        ))}
+                      </div>
+                      <textarea
+                        value={codeDraft}
+                        onChange={(e) => setCodeDraft(e.target.value)}
+                        spellCheck={false}
+                        className="flex-1 w-full p-2.5 bg-transparent text-slate-900 dark:text-slate-100 font-mono-tabular text-xs leading-relaxed resize-none focus:outline-none overflow-y-auto"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {pineConsoleOpen && (
+                  <div className="h-20 shrink-0 rounded border border-slate-200 dark:border-[#1E2634] bg-slate-950 text-slate-300 font-mono-tabular text-[11px] p-2 overflow-y-auto">
+                    {pineLogs.map((ln, idx) => (
+                      <div key={idx} className={ln.startsWith('[ERROR]') ? 'text-[#F23645]' : ln.startsWith('[OK]') ? 'text-[#089981]' : ''}>
+                        {ln}
+                      </div>
+                    ))}
                   </div>
                 )}
 
@@ -1616,7 +1775,7 @@ export const BottomDrawer: React.FC<BottomDrawerProps> = ({
                                 : 'text-slate-400'
                             }`}
                           >
-                            {r.provider === 'binance' ? formatSignedPercent(r.changePercent24h) : '—'}
+                            {r.lastPrice > 0 ? formatSignedPercent(r.changePercent24h) : '—'}
                           </td>
                           <td className="px-3 py-1.5 text-right text-slate-500">
                             {tech?.rsi14 !== null && tech?.rsi14 !== undefined

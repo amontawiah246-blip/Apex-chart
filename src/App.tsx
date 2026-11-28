@@ -1,5 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Bell, CheckCircle2, Layers, PenLine, X } from 'lucide-react';
+import {
+  Activity,
+  Bell,
+  CheckCircle2,
+  MoreHorizontal,
+  PenLine,
+  Redo2,
+  Undo2,
+  X,
+} from 'lucide-react';
 import type {
   Bar,
   ChartSlotConfig,
@@ -8,6 +17,7 @@ import type {
   CustomScript,
   DrawingObject,
   DrawingToolType,
+  IndicatorId,
   IndicatorInstance,
   LayoutMode,
   PaperAccountState,
@@ -15,6 +25,7 @@ import type {
   PaperPosition,
   PriceAlert,
   ProviderId,
+  PublishedIdea,
   ReplayState,
   SymbolInfo,
   SyncOptions,
@@ -34,15 +45,25 @@ import { playAlertChime } from './utils/audioAlert';
 import { formatFullTimestamp, formatPrice, timeframeToMs } from './utils/format';
 import { TopToolbar } from './components/layout/TopToolbar';
 import { DrawingToolbar } from './components/layout/DrawingToolbar';
+import { MobileNavBar, type MobilePrimaryTab } from './components/layout/MobileNavBar';
 import { ChartPane } from './components/chart/ChartPane';
 import type { SuperChartCanvasHandle, SyncedCrosshairPayload } from './components/chart/SuperChartCanvas';
+import { FloatingFavoritesBar } from './components/chart/FloatingFavoritesBar';
 import { ReplayController } from './components/chart/ReplayController';
-import { RightPanel } from './components/panels/RightPanel';
+import { RightPanel, type RightTab } from './components/panels/RightPanel';
 import { BottomDrawer, type BottomTab } from './components/panels/BottomDrawer';
 import { SymbolSearchModal } from './components/modals/SymbolSearchModal';
 import { IndicatorsModal } from './components/modals/IndicatorsModal';
 import { AlertModal } from './components/modals/AlertModal';
 import { ChartSettingsModal } from './components/modals/ChartSettingsModal';
+import { SymbolDetailModal } from './components/modals/SymbolDetailModal';
+import { AnalysisHubSheet } from './components/modals/AnalysisHubSheet';
+import {
+  MobileCommunityView,
+  MobileExploreView,
+  MobileMenuView,
+  MobileWatchlistView,
+} from './components/views/MobileViews';
 
 interface ToastMessage {
   id: string;
@@ -276,8 +297,11 @@ export default function App() {
   const [rightCollapsed, setRightCollapsed] = useState(false);
   const [bottomOpen, setBottomOpen] = useState(false);
   const [bottomTab, setBottomTab] = useState<BottomTab>('paper');
+  const [mobileTab, setMobileTab] = useState<MobilePrimaryTab>('chart');
   const [mobileDrawOpen, setMobileDrawOpen] = useState(false);
   const [mobilePanelOpen, setMobilePanelOpen] = useState(false);
+  const [hubOpen, setHubOpen] = useState(false);
+  const [requestedRightTab, setRequestedRightTab] = useState<RightTab | undefined>(undefined);
 
   const [symbolModal, setSymbolModal] = useState<{
     open: boolean;
@@ -285,6 +309,22 @@ export default function App() {
   }>({ open: false, mode: 'switch' });
   const [indicatorsOpen, setIndicatorsOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [detailModal, setDetailModal] = useState<{
+    open: boolean;
+    symbolInfo: Pick<SymbolInfo, 'provider' | 'symbol' | 'displayName' | 'precision' | 'category'>;
+    initialTab: 'overview' | 'technicals' | 'specs';
+    livePrice?: number;
+  }>({
+    open: false,
+    symbolInfo: {
+      provider: 'binance',
+      symbol: 'BTCUSDT',
+      displayName: 'BTC/USDT',
+      precision: 2,
+      category: 'crypto',
+    },
+    initialTab: 'overview',
+  });
   const [alertModal, setAlertModal] = useState<{
     open: boolean;
     prefillPrice?: number;
@@ -487,6 +527,9 @@ export default function App() {
         setIndicatorsOpen(false);
         setAlertModal({ open: false });
         setSettingsOpen(false);
+        setHubOpen(false);
+        setMobileDrawOpen(false);
+        setDetailModal((d) => ({ ...d, open: false }));
         setActiveTool('cursor');
       }
     };
@@ -1050,6 +1093,111 @@ export default function App() {
     reader.readAsText(file);
   };
 
+  const inferCategory = useCallback(
+    (provider: ProviderId, symbol: string): SymbolInfo['category'] => {
+      const wlMatch = workspaceRef.current.watchlist.find(
+        (w) => w.provider === provider && w.symbol === symbol
+      );
+      if (wlMatch) return wlMatch.category;
+      if (provider === 'binance') return 'crypto';
+      if (symbol.startsWith('OTC_')) return 'indices';
+      if (symbol.includes('XAU') || symbol.includes('XAG')) return 'commodities';
+      if (symbol.startsWith('frx')) return 'forex';
+      return 'synthetics';
+    },
+    []
+  );
+
+  const openSymbolDetailForSlot = useCallback(
+    (
+      sym: Pick<SymbolInfo, 'provider' | 'symbol' | 'displayName' | 'precision'> & {
+        category?: SymbolInfo['category'];
+      },
+      initialTab: 'overview' | 'technicals' | 'specs' = 'overview',
+      livePriceOverride?: number
+    ) => {
+      const key = `${sym.provider}:${sym.symbol}`;
+      setDetailModal({
+        open: true,
+        initialTab,
+        livePrice: livePriceOverride ?? latestPrices[key],
+        symbolInfo: {
+          provider: sym.provider,
+          symbol: sym.symbol,
+          displayName: sym.displayName,
+          precision: sym.precision,
+          category: sym.category || inferCategory(sym.provider, sym.symbol),
+        },
+      });
+    },
+    [inferCategory, latestPrices]
+  );
+
+  const handleExportCsv = useCallback(() => {
+    const bars = slotBarsRef.current[activeSlot.id] || [];
+    if (bars.length === 0) {
+      pushToast('No Chart Data', 'Wait for historical candles to finish loading before exporting.', 'alert');
+      return;
+    }
+    const header = 'time_iso,timestamp_ms,open,high,low,close,volume';
+    const rows = bars.map(
+      (b) => `${new Date(b.time).toISOString()},${b.time},${b.open},${b.high},${b.low},${b.close},${b.volume}`
+    );
+    const csv = [header, ...rows].join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${activeSlot.symbol}_${activeSlot.timeframe}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    pushToast('CSV Exported', `Downloaded ${bars.length} candles for ${activeSlot.displayName}.`, 'success');
+  }, [activeSlot.id, activeSlot.symbol, activeSlot.timeframe, activeSlot.displayName, pushToast]);
+
+  const handlePublishIdea = useCallback(
+    (idea: Omit<PublishedIdea, 'id' | 'createdAt'>) => {
+      const fullIdea: PublishedIdea = {
+        ...idea,
+        id: `idea_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+        createdAt: Date.now(),
+      };
+      setWorkspace((prev) => ({
+        ...prev,
+        publishedIdeas: [fullIdea, ...(prev.publishedIdeas || [])],
+      }));
+      pushToast('Setup Saved', `Saved "${fullIdea.title}" to Ideas & Scripts.`, 'success');
+    },
+    [pushToast]
+  );
+
+  const handleLoadIdeaSetup = useCallback(
+    (idea: PublishedIdea) => {
+      updateSlot(activeSlot.id, {
+        provider: idea.snapshotSlot.provider,
+        symbol: idea.snapshotSlot.symbol,
+        displayName: idea.snapshotSlot.displayName,
+        precision: idea.snapshotSlot.precision,
+        timeframe: idea.snapshotSlot.timeframe,
+        chartType: idea.snapshotSlot.chartType,
+        indicators: idea.snapshotSlot.indicators,
+        drawings: idea.snapshotSlot.drawings,
+      });
+      setMobileTab('chart');
+      pushToast('Setup Applied', `Loaded "${idea.title}" onto active chart.`, 'info');
+    },
+    [activeSlot.id, updateSlot, pushToast]
+  );
+
+  const handleToggleFavoriteIndicator = useCallback((id: IndicatorId) => {
+    setWorkspace((prev) => {
+      const cur = prev.favoriteIndicators || [];
+      return {
+        ...prev,
+        favoriteIndicators: cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id],
+      };
+    });
+  }, []);
+
   const gridClass =
     workspace.layout === '1x1'
       ? 'grid-cols-1 grid-rows-1'
@@ -1168,10 +1316,188 @@ export default function App() {
         }
         onExportWorkspace={handleExportWorkspace}
         onImportWorkspace={handleImportWorkspace}
+        onOpenTechnicals={() => openSymbolDetailForSlot(activeSlot, 'technicals')}
+        onOpenAnalysisHub={() => setHubOpen(true)}
+        hiddenOnMobile={mobileTab !== 'chart'}
       />
 
-      {/* Middle Workspace */}
-      <div className="flex-1 flex min-h-0 overflow-hidden relative">
+      {/* Mobile Primary Views (<600px) when not on Chart tab */}
+      {mobileTab === 'watchlist' && (
+        <div className="flex-1 flex flex-col min-h-0 min-[600px]:hidden">
+          <MobileWatchlistView
+            watchlist={workspace.watchlist}
+            watchlists={workspace.watchlists}
+            activeWatchlistId={workspace.activeWatchlistId}
+            activeSlot={activeSlot}
+            onSelectWatchlist={(id) =>
+              setWorkspace((prev) => {
+                const found = prev.watchlists.find((w) => w.id === id);
+                if (!found) return prev;
+                return { ...prev, activeWatchlistId: id, watchlist: found.items };
+              })
+            }
+            onCreateWatchlist={(name) =>
+              setWorkspace((prev) => {
+                const newWl = { id: `wl_${Date.now()}`, name, items: [] };
+                return {
+                  ...prev,
+                  watchlists: [...prev.watchlists, newWl],
+                  activeWatchlistId: newWl.id,
+                  watchlist: [],
+                };
+              })
+            }
+            onOpenAddSymbol={() => setSymbolModal({ open: true, mode: 'watchlist' })}
+            onUpdateWatchlistItem={(provider, symbol, patch) =>
+              setWorkspace((prev) => {
+                const nextItems = prev.watchlist.map((w) =>
+                  w.provider === provider && w.symbol === symbol ? { ...w, ...patch } : w
+                );
+                return {
+                  ...prev,
+                  watchlist: nextItems,
+                  watchlists: prev.watchlists.map((wl) =>
+                    wl.id === prev.activeWatchlistId ? { ...wl, items: nextItems } : wl
+                  ),
+                };
+              })
+            }
+            onRemoveWatchlistItem={(provider, symbol) =>
+              setWorkspace((prev) => {
+                const nextItems = prev.watchlist.filter(
+                  (w) => !(w.provider === provider && w.symbol === symbol)
+                );
+                return {
+                  ...prev,
+                  watchlist: nextItems,
+                  watchlists: prev.watchlists.map((wl) =>
+                    wl.id === prev.activeWatchlistId ? { ...wl, items: nextItems } : wl
+                  ),
+                };
+              })
+            }
+            onOpenSymbolDetail={(item, livePrice) => openSymbolDetailForSlot(item, 'overview', livePrice)}
+            onOpenChartSymbol={(item) => {
+              handleSelectSymbol(item);
+              setMobileTab('chart');
+            }}
+          />
+        </div>
+      )}
+
+      {mobileTab === 'explore' && (
+        <div className="flex-1 flex flex-col min-h-0 min-[600px]:hidden">
+          <MobileExploreView
+            onSelectSymbol={(sym) => {
+              handleSelectSymbol(sym);
+              setMobileTab('chart');
+            }}
+            onOpenSearch={() => setSymbolModal({ open: true, mode: 'switch' })}
+          />
+        </div>
+      )}
+
+      {mobileTab === 'community' && (
+        <div className="flex-1 flex flex-col min-h-0 min-[600px]:hidden">
+          <MobileCommunityView
+            activeSlot={activeSlot}
+            currentPrice={activeCurrentPrice}
+            publishedIdeas={workspace.publishedIdeas || []}
+            customScripts={workspace.customScripts}
+            onPublishIdea={handlePublishIdea}
+            onLoadIdeaSetup={handleLoadIdeaSetup}
+            onDeleteIdea={(id) =>
+              setWorkspace((prev) => ({
+                ...prev,
+                publishedIdeas: (prev.publishedIdeas || []).filter((x) => x.id !== id),
+              }))
+            }
+            onToggleScript={(scriptId) =>
+              setWorkspace((prev) => ({
+                ...prev,
+                customScripts: prev.customScripts.map((sc) => {
+                  if (sc.id !== scriptId) return sc;
+                  const exists = sc.enabledOnSlots.includes(activeSlot.id);
+                  return {
+                    ...sc,
+                    enabledOnSlots: exists
+                      ? sc.enabledOnSlots.filter((id) => id !== activeSlot.id)
+                      : [...sc.enabledOnSlots, activeSlot.id],
+                  };
+                }),
+              }))
+            }
+          />
+        </div>
+      )}
+
+      {mobileTab === 'menu' && (
+        <div className="flex-1 flex flex-col min-h-0 min-[600px]:hidden">
+          <MobileMenuView
+            isDark={workspace.theme === 'dark'}
+            paperAccount={replay.active ? workspace.replayPaperAccount : workspace.paperAccount}
+            latestPrices={latestPrices}
+            onToggleTheme={() =>
+              setWorkspace((prev) => ({ ...prev, theme: prev.theme === 'dark' ? 'light' : 'dark' }))
+            }
+            onOpenSettings={() => setSettingsOpen(true)}
+            onOpenIndicators={() => setIndicatorsOpen(true)}
+            onOpenAlerts={() => {
+              setRequestedRightTab('alerts');
+              setMobilePanelOpen(true);
+            }}
+            onOpenPaperTrading={() => {
+              setBottomTab('paper');
+              setBottomOpen(true);
+            }}
+            onOpenPineEditor={() => {
+              setBottomTab('script');
+              setBottomOpen(true);
+            }}
+            onOpenScreener={() => {
+              setBottomTab('screener');
+              setBottomOpen(true);
+            }}
+            onOpenHeatmap={() => {
+              setBottomTab('heatmap');
+              setBottomOpen(true);
+            }}
+            onToggleReplay={() => {
+              setMobileTab('chart');
+              setReplay((prev) =>
+                prev.active
+                  ? {
+                      active: false,
+                      pickingStart: false,
+                      playing: false,
+                      speed: 1,
+                      cutoffTime: null,
+                      slotId: null,
+                      useLowerTimeframe: false,
+                    }
+                  : {
+                      active: true,
+                      pickingStart: true,
+                      playing: false,
+                      speed: 1,
+                      cutoffTime: null,
+                      slotId: activeSlot.id,
+                      useLowerTimeframe: false,
+                    }
+              );
+            }}
+            onExportWorkspace={handleExportWorkspace}
+            onImportWorkspace={handleImportWorkspace}
+          />
+        </div>
+      )}
+
+      {/* Middle Workspace (Always visible on >=600px desktop; visible on <600px when Chart tab active) */}
+      <div
+        className={`${
+          mobileTab === 'chart' ? 'flex-1 flex' : 'hidden min-[600px]:flex flex-1'
+        } min-h-0 overflow-hidden relative`}
+      >
         <DrawingToolbar
           activeTool={activeTool}
           cursorMode={cursorMode}
@@ -1181,6 +1507,7 @@ export default function App() {
           drawingsLocked={drawingsLocked}
           drawingsHidden={drawingsHidden}
           favoriteTools={workspace.favoriteTools}
+          showFavoritesFloatingBar={Boolean(workspace.showFavoritesFloatingBar)}
           mobileOpen={mobileDrawOpen}
           onCloseMobile={() => setMobileDrawOpen(false)}
           onSelectTool={setActiveTool}
@@ -1200,18 +1527,28 @@ export default function App() {
                 : [...prev.favoriteTools, tool],
             }))
           }
+          onToggleFavoritesFloatingBar={() =>
+            setWorkspace((prev) => ({
+              ...prev,
+              showFavoritesFloatingBar: !prev.showFavoritesFloatingBar,
+            }))
+          }
+          onZoomOut={() => canvasHandlesRef.current[activeSlot.id]?.zoomOut()}
           onClearAllDrawings={() => commitDrawingsWithUndo(activeSlot.id, [])}
         />
 
         {/* Multi-Chart Canvas Grid */}
-        <main className={`flex-1 grid ${gridClass} min-w-0 min-h-0 bg-slate-200 dark:bg-[#1E2634] gap-px`}>
+        <main
+          className={`flex-1 grid ${gridClass} max-[599px]:!grid-cols-1 max-[599px]:!grid-rows-1 min-w-0 min-h-0 bg-slate-200 dark:bg-[#1E2634] gap-px`}
+        >
           {visibleSlots.map((slot, idx) => {
             const isReplaySlot =
               replay.active && (replay.slotId === slot.id || (!replay.slotId && idx === 0));
-            const spanClass = workspace.layout === '1+2' && idx === 0 ? 'row-span-2' : '';
+            const spanClass = workspace.layout === '1+2' && idx === 0 ? 'min-[600px]:row-span-2' : '';
+            const mobileVisClass = slot.id === activeSlot.id ? '' : 'max-[599px]:hidden';
             const slotPaper = isReplaySlot ? workspace.replayPaperAccount : workspace.paperAccount;
             return (
-              <div key={slot.id} className={`min-w-0 min-h-0 ${spanClass}`}>
+              <div key={slot.id} className={`min-w-0 min-h-0 ${spanClass} ${mobileVisClass}`}>
                 <ChartPane
                   slot={slot}
                   isActive={slot.id === activeSlot.id}
@@ -1294,6 +1631,7 @@ export default function App() {
                     setWorkspace((prev) => ({ ...prev, activeSlotId: slot.id }));
                     setSymbolModal({ open: true, mode: 'switch' });
                   }}
+                  onOpenSymbolDetails={() => openSymbolDetailForSlot(slot, 'overview')}
                   registerCanvasHandle={(id, h) => {
                     canvasHandlesRef.current[id] = h;
                   }}
@@ -1302,26 +1640,6 @@ export default function App() {
             );
           })}
         </main>
-
-        {/* Mobile Floating Tool & Panel Buttons (<600px) */}
-        <div className="min-[600px]:hidden fixed bottom-10 left-2.5 z-30 flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setMobileDrawOpen(true)}
-            className="flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-white/95 dark:bg-[#191F2D]/95 border border-slate-200 dark:border-[#2A3447] shadow-lg text-xs font-medium text-slate-800 dark:text-slate-100"
-          >
-            <PenLine className="w-3.5 h-3.5 text-[#2962FF]" />
-            <span>Draw</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setMobilePanelOpen(true)}
-            className="flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-white/95 dark:bg-[#191F2D]/95 border border-slate-200 dark:border-[#2A3447] shadow-lg text-xs font-medium text-slate-800 dark:text-slate-100"
-          >
-            <Layers className="w-3.5 h-3.5 text-[#089981]" />
-            <span>Panels</span>
-          </button>
-        </div>
 
         <RightPanel
           activeSlot={activeSlot}
@@ -1335,9 +1653,11 @@ export default function App() {
           hoverIndVals={hoverSnapshot.vals}
           collapsed={rightCollapsed}
           mobileOpen={mobilePanelOpen}
+          requestedTab={requestedRightTab}
           onCloseMobile={() => setMobilePanelOpen(false)}
           onToggleCollapse={() => setRightCollapsed((c) => !c)}
           onSelectSymbol={handleSelectSymbol}
+          onOpenSymbolDetail={(item) => openSymbolDetailForSlot(item, 'technicals')}
           onRemoveWatchlistItem={(provider: ProviderId, symbol: string) =>
             setWorkspace((prev) => {
               const nextItems = prev.watchlist.filter(
@@ -1410,9 +1730,10 @@ export default function App() {
         />
       </div>
 
-      <BottomDrawer
-        activeTab={bottomTab}
-        open={bottomOpen}
+      <div className={bottomOpen ? 'block' : 'hidden min-[600px]:block'}>
+        <BottomDrawer
+          activeTab={bottomTab}
+          open={bottomOpen}
         activeSlot={activeSlot}
         latestPrices={latestPrices}
         bestQuotes={bestQuotes}
@@ -1508,6 +1829,78 @@ export default function App() {
           }));
         }}
         onSelectSymbol={handleSelectSymbol}
+      />
+      </div>
+
+      {/* Mobile Chart Action Bar (<600px, right above MobileNavBar) */}
+      {mobileTab === 'chart' && (
+        <div className="min-[600px]:hidden shrink-0 h-11 px-2 flex items-center justify-between gap-1 bg-white dark:bg-[#131722] border-t border-slate-200 dark:border-[#1E2634] select-none">
+          <button
+            type="button"
+            onClick={() => setSymbolModal({ open: true, mode: 'switch' })}
+            className="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-[#191F2D] text-xs font-bold text-slate-900 dark:text-white truncate max-w-[115px]"
+          >
+            {activeSlot.symbol}
+          </button>
+          <div className="flex items-center gap-0.5">
+            <button
+              type="button"
+              onClick={() => setMobileDrawOpen(true)}
+              title="Drawings"
+              className="p-2 rounded-lg text-slate-600 dark:text-slate-300 active:bg-slate-100 dark:active:bg-[#191F2D]"
+            >
+              <PenLine className="w-4 h-4 text-[#2962FF]" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setIndicatorsOpen(true)}
+              title="Indicators"
+              className="px-2 py-1.5 rounded-lg text-xs font-semibold italic text-slate-700 dark:text-slate-200 active:bg-slate-100 dark:active:bg-[#191F2D] flex items-center gap-1"
+            >
+              <Activity className="w-3.5 h-3.5 text-[#089981]" />
+              <span>fx</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleUndo}
+              disabled={undoStack.length === 0}
+              title="Undo"
+              className="p-2 rounded-lg text-slate-600 dark:text-slate-300 disabled:opacity-30"
+            >
+              <Undo2 className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={handleRedo}
+              disabled={redoStack.length === 0}
+              title="Redo"
+              className="p-2 rounded-lg text-slate-600 dark:text-slate-300 disabled:opacity-30"
+            >
+              <Redo2 className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setHubOpen(true)}
+              title="Chart Hub"
+              className="p-2 rounded-lg text-slate-700 dark:text-slate-200 active:bg-slate-100 dark:active:bg-[#191F2D]"
+            >
+              <MoreHorizontal className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Mobile Primary 5-Tab Bottom Navigation (<600px) */}
+      <MobileNavBar activeTab={mobileTab} onChangeTab={setMobileTab} />
+
+      <FloatingFavoritesBar
+        visible={Boolean(workspace.showFavoritesFloatingBar)}
+        favoriteTools={workspace.favoriteTools}
+        activeTool={activeTool}
+        position={workspace.favoriteBarPos || { x: 76, y: 84 }}
+        onSelectTool={setActiveTool}
+        onChangePosition={(pos) => setWorkspace((prev) => ({ ...prev, favoriteBarPos: pos }))}
+        onClose={() => setWorkspace((prev) => ({ ...prev, showFavoritesFloatingBar: false }))}
       />
 
       <ReplayController
@@ -1662,10 +2055,12 @@ export default function App() {
         activeSlot={activeSlot}
         customScripts={workspace.customScripts}
         templates={workspace.indicatorTemplates}
+        favoriteIndicators={workspace.favoriteIndicators || []}
         onClose={() => setIndicatorsOpen(false)}
         onAddIndicator={(ind: IndicatorInstance) =>
           updateSlot(activeSlot.id, { indicators: [...activeSlot.indicators, ind] })
         }
+        onToggleFavoriteIndicator={handleToggleFavoriteIndicator}
         onToggleCustomScript={(scriptId) =>
           setWorkspace((prev) => ({
             ...prev,
@@ -1755,8 +2150,172 @@ export default function App() {
         onClose={() => setSettingsOpen(false)}
       />
 
+      <SymbolDetailModal
+        open={detailModal.open}
+        symbolInfo={detailModal.symbolInfo}
+        initialBars={
+          detailModal.symbolInfo.provider === activeSlot.provider &&
+          detailModal.symbolInfo.symbol === activeSlot.symbol
+            ? slotBarsRef.current[activeSlot.id]
+            : undefined
+        }
+        livePrice={
+          detailModal.livePrice ??
+          latestPrices[`${detailModal.symbolInfo.provider}:${detailModal.symbolInfo.symbol}`]
+        }
+        isInWatchlist={workspace.watchlist.some(
+          (w) =>
+            w.provider === detailModal.symbolInfo.provider &&
+            w.symbol === detailModal.symbolInfo.symbol
+        )}
+        initialTab={detailModal.initialTab}
+        onClose={() => setDetailModal((d) => ({ ...d, open: false }))}
+        onOpenChart={(sym) => {
+          handleSelectSymbol(sym);
+          setMobileTab('chart');
+        }}
+        onToggleWatchlist={(sym) =>
+          setWorkspace((prev) => {
+            const exists = prev.watchlist.some(
+              (w) => w.provider === sym.provider && w.symbol === sym.symbol
+            );
+            const nextItems = exists
+              ? prev.watchlist.filter(
+                  (w) => !(w.provider === sym.provider && w.symbol === sym.symbol)
+                )
+              : [sym, ...prev.watchlist];
+            return {
+              ...prev,
+              watchlist: nextItems,
+              watchlists: prev.watchlists.map((wl) =>
+                wl.id === prev.activeWatchlistId ? { ...wl, items: nextItems } : wl
+              ),
+            };
+          })
+        }
+        onCreateAlert={(price) => setAlertModal({ open: true, prefillPrice: price })}
+        onPaperTrade={() => {
+          handleSelectSymbol(detailModal.symbolInfo);
+          setMobileTab('chart');
+          setBottomTab('paper');
+          setBottomOpen(true);
+        }}
+      />
+
+      <AnalysisHubSheet
+        open={hubOpen}
+        activeSlot={activeSlot}
+        layout={workspace.layout}
+        sync={workspace.sync}
+        namedLayouts={workspace.namedLayouts}
+        replayActive={replay.active}
+        onClose={() => setHubOpen(false)}
+        onChangeLayout={(layout) => setWorkspace((prev) => ({ ...prev, layout }))}
+        onToggleSync={(key) =>
+          setWorkspace((prev) => ({
+            ...prev,
+            sync: { ...prev.sync, [key]: !prev.sync[key] },
+          }))
+        }
+        onSaveNamedLayout={(name) =>
+          setWorkspace((prev) => ({
+            ...prev,
+            namedLayouts: [
+              {
+                id: `nl_${Date.now()}`,
+                name,
+                savedAt: Date.now(),
+                layout: prev.layout,
+                slots: prev.slots,
+              },
+              ...prev.namedLayouts,
+            ],
+          }))
+        }
+        onLoadNamedLayout={(id) =>
+          setWorkspace((prev) => {
+            const found = prev.namedLayouts.find((n) => n.id === id);
+            if (!found) return prev;
+            return { ...prev, layout: found.layout, slots: found.slots };
+          })
+        }
+        onDeleteNamedLayout={(id) =>
+          setWorkspace((prev) => ({
+            ...prev,
+            namedLayouts: prev.namedLayouts.filter((n) => n.id !== id),
+          }))
+        }
+        onOpenSettings={() => setSettingsOpen(true)}
+        onOpenPaperBroker={() => {
+          setBottomTab('paper');
+          setBottomOpen(true);
+        }}
+        onOpenIndicators={() => setIndicatorsOpen(true)}
+        onOpenCompare={() => setSymbolModal({ open: true, mode: 'compare' })}
+        onOpenAlerts={() => setAlertModal({ open: true })}
+        onToggleReplay={() =>
+          setReplay((prev) =>
+            prev.active
+              ? {
+                  active: false,
+                  pickingStart: false,
+                  playing: false,
+                  speed: 1,
+                  cutoffTime: null,
+                  slotId: null,
+                  useLowerTimeframe: false,
+                }
+              : {
+                  active: true,
+                  pickingStart: true,
+                  playing: false,
+                  speed: 1,
+                  cutoffTime: null,
+                  slotId: activeSlot.id,
+                  useLowerTimeframe: false,
+                }
+          )
+        }
+        onChangeChartType={(ct) => updateSlot(activeSlot.id, { chartType: ct })}
+        onOpenObjectTree={() => {
+          setRequestedRightTab('objects');
+          setRightCollapsed(false);
+          setMobilePanelOpen(true);
+        }}
+        onOpenSymbolInfo={(tab) => openSymbolDetailForSlot(activeSlot, tab || 'overview')}
+        onOpenPineEditor={() => {
+          setBottomTab('script');
+          setBottomOpen(true);
+        }}
+        onOpenScreener={() => {
+          setBottomTab('screener');
+          setBottomOpen(true);
+        }}
+        onOpenHeatmap={() => {
+          setBottomTab('heatmap');
+          setBottomOpen(true);
+        }}
+        onTakeSnapshot={handleTakeSnapshot}
+        onExportCsv={handleExportCsv}
+        onPublishIdea={() =>
+          handlePublishIdea({
+            title: `${activeSlot.displayName} (${activeSlot.timeframe}) Setup`,
+            notes: `Saved ${activeSlot.drawings.length} drawings and ${activeSlot.indicators.length} indicators.`,
+            bias: 'neutral',
+            provider: activeSlot.provider,
+            symbol: activeSlot.symbol,
+            displayName: activeSlot.displayName,
+            timeframe: activeSlot.timeframe,
+            entryPrice: activeCurrentPrice,
+            indicators: activeSlot.indicators.map((i) => i.name),
+            drawingsCount: activeSlot.drawings.length,
+            snapshotSlot: JSON.parse(JSON.stringify(activeSlot)),
+          })
+        }
+      />
+
       {/* Non-blocking Toast Notifications */}
-      <div className="fixed bottom-12 right-14 z-50 flex flex-col gap-2 pointer-events-none">
+      <div className="fixed bottom-16 min-[600px]:bottom-12 right-3 min-[600px]:right-14 z-50 flex flex-col gap-2 pointer-events-none">
         {toasts.map((t) => (
           <div
             key={t.id}

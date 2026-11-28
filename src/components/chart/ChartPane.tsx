@@ -83,6 +83,7 @@ interface ChartPaneProps {
   ) => void;
   onSelectReplayStart: (time: number) => void;
   onOpenSymbolSearch: () => void;
+  onOpenSymbolDetails?: () => void;
   registerCanvasHandle: (slotId: string, handle: SuperChartCanvasHandle | null) => void;
   onStatusChange?: (slotId: string, status: ConnectionStatus) => void;
   onBarsLoaded?: (slotId: string, bars: Bar[]) => void;
@@ -128,6 +129,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
   onHoverSnapshot,
   onSelectReplayStart,
   onOpenSymbolSearch,
+  onOpenSymbolDetails,
   registerCanvasHandle,
   onStatusChange,
   onBarsLoaded,
@@ -155,7 +157,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
   const effectivePrecision =
     chartSettings.precisionMode === 'auto' ? slot.precision : chartSettings.precisionMode;
 
-  const { bars, loading, error, status, compareSeries, aggTrades, loadOlderBars } = useChartData(
+  const { bars, loading, error, status, marketClosed, compareSeries, aggTrades, loadOlderBars } = useChartData(
     slot.provider,
     slot.symbol,
     slot.timeframe,
@@ -369,29 +371,54 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
                 }}
                 className="flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100 hover:text-[#2962FF] transition-colors whitespace-nowrap"
               >
-                <span className="font-display">{slot.displayName}</span>
+                <span className="font-display">
+                  {chartSettings.statusLine.showTitleMode === 'ticker' ? slot.symbol : slot.displayName}
+                </span>
                 <span className="text-[11px] text-slate-500 dark:text-[#8A94A6] font-normal">
                   {slot.timeframe} · {slot.provider === 'binance' ? 'Binance' : 'Deriv'}
                 </span>
               </button>
 
-              <span
-                className={`text-[11px] font-medium ${
-                  status === 'connected'
-                    ? 'text-[#089981]'
+              {chartSettings.statusLine.showMarketStatus !== false && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onOpenSymbolDetails?.();
+                  }}
+                  title={marketClosed ? 'Market presently closed — showing historical bars' : 'Click for Symbol Overview & Technicals'}
+                  className={`inline-flex items-center gap-1 text-[11px] font-medium px-1 rounded hover:bg-slate-200/60 dark:hover:bg-white/10 ${
+                    marketClosed
+                      ? 'text-amber-500'
+                      : status === 'connected'
+                      ? 'text-[#089981]'
+                      : status === 'error'
+                      ? 'text-[#F23645]'
+                      : 'text-amber-500'
+                  }`}
+                >
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${
+                      marketClosed
+                        ? 'bg-amber-500'
+                        : status === 'connected'
+                        ? 'bg-[#089981]'
+                        : status === 'error'
+                        ? 'bg-[#F23645]'
+                        : 'bg-amber-500 animate-pulse'
+                    }`}
+                  />
+                  {marketClosed
+                    ? 'Closed'
+                    : status === 'connected'
+                    ? 'Live'
+                    : status === 'reconnecting'
+                    ? 'Reconnecting'
                     : status === 'error'
-                    ? 'text-[#F23645]'
-                    : 'text-amber-500'
-                }`}
-              >
-                {status === 'connected'
-                  ? 'Live'
-                  : status === 'reconnecting'
-                  ? 'Reconnecting'
-                  : status === 'error'
-                  ? 'Offline'
-                  : 'Connecting'}
-              </span>
+                    ? 'Offline'
+                    : 'Connecting'}
+                </button>
+              )}
             </>
           )}
 
@@ -440,7 +467,7 @@ export const ChartPane: React.FC<ChartPaneProps> = ({
         </div>
 
         {/* Quick One-Click Paper Buy/Sell Bar */}
-        {showQuickTrade && displayBar && (
+        {(showQuickTrade && chartSettings.trading?.showBuySellButtons !== false) && displayBar && (
           <div className="flex items-center gap-1.5 pointer-events-auto mt-0.5">
             <button
               type="button"

@@ -82,3 +82,7 @@
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Hide scrollbars on horizontal chip strips */
+.no-scrollbar { scrollbar-width: none; -ms-overflow-style: none; }
+.no-scrollbar::-webkit-scrollbar { display: none; }

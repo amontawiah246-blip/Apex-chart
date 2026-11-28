@@ -10,6 +10,7 @@ import {
   FileSpreadsheet,
   Flag,
   FolderPlus,
+  Gauge,
   Layers,
   List,
   Lock,
@@ -37,7 +38,7 @@ import {
   subscribeBinanceDepth,
   subscribeBinanceMiniTickers,
 } from '../../services/binanceApi';
-import { subscribeDerivTicks } from '../../services/derivApi';
+import { fetchDerivDailyStats, subscribeDerivTicks } from '../../services/derivApi';
 import {
   formatCompactNumber,
   formatFullTimestamp,
@@ -75,9 +76,11 @@ interface RightPanelProps {
   onClearAlertHistory: () => void;
   onUpdateSlot: (patch: Partial<ChartSlotConfig>) => void;
   onPickOrderBookPrice: (price: number) => void;
+  onOpenSymbolDetail?: (item: Pick<SymbolInfo, 'provider' | 'symbol' | 'displayName' | 'precision' | 'category'>) => void;
+  requestedTab?: RightTab;
 }
 
-type RightTab = 'watchlist' | 'datawindow' | 'orderbook' | 'alerts' | 'objects';
+export type RightTab = 'watchlist' | 'datawindow' | 'orderbook' | 'alerts' | 'objects';
 
 interface LiveQuote {
   price: number;
@@ -123,8 +126,13 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   onClearAlertHistory,
   onUpdateSlot,
   onPickOrderBookPrice,
+  onOpenSymbolDetail,
+  requestedTab,
 }) => {
   const [tab, setTab] = useState<RightTab>('watchlist');
+  useEffect(() => {
+    if (requestedTab) setTab(requestedTab);
+  }, [requestedTab]);
   const [quotes, setQuotes] = useState<Record<string, LiveQuote>>({});
   const [depth, setDepth] = useState<OrderBookSnapshot | null>(null);
   const [sortBy, setSortBy] = useState<'none' | 'symbol' | 'last' | 'chg'>('none');
@@ -179,29 +187,54 @@ export const RightPanel: React.FC<RightPanelProps> = ({
     };
   }, [activeSlot.provider, activeSlot.symbol]);
 
-  // Stream live Deriv ticks for Deriv watchlist items
+  // Stream live Deriv ticks + 24h daily stats for Deriv watchlist items
   useEffect(() => {
+    let active = true;
     const derivItems = watchlist.filter((w) => w.provider === 'deriv');
     const unsubs: (() => void)[] = [];
+    const baseCloseMap: Record<string, number> = {};
+
     for (const item of derivItems) {
+      fetchDerivDailyStats(item.symbol)
+        .then((st) => {
+          if (!active || !st) return;
+          baseCloseMap[item.symbol] = st.prevClose;
+          setQuotes((prev) => ({
+            ...prev,
+            [`deriv:${item.symbol}`]: {
+              price: prev[`deriv:${item.symbol}`]?.price || st.lastPrice,
+              changePct: st.changePercent,
+              high24h: st.high24h,
+              low24h: st.low24h,
+              prevPrice: st.prevClose,
+            },
+          }));
+        })
+        .catch(() => {});
+
       const u = subscribeDerivTicks(item.symbol, (quote) => {
+        if (!active) return;
         setQuotes((prev) => {
           const key = `deriv:${item.symbol}`;
-          const firstOpen = prev[key]?.prevPrice ?? quote;
-          const pct = firstOpen > 0 ? ((quote - firstOpen) / firstOpen) * 100 : 0;
+          const prevBase = baseCloseMap[item.symbol] || prev[key]?.prevPrice || quote;
+          const pct = prevBase > 0 ? ((quote - prevBase) / prevBase) * 100 : 0;
           return {
             ...prev,
             [key]: {
+              ...prev[key],
               price: quote,
               changePct: pct,
-              prevPrice: firstOpen,
+              prevPrice: prevBase,
             },
           };
         });
       });
       unsubs.push(u);
     }
-    return () => unsubs.forEach((u) => u());
+    return () => {
+      active = false;
+      unsubs.forEach((u) => u());
+    };
   }, [watchlist]);
 
   // Stream live Binance L2 Order Book when Order Book tab is open
@@ -510,12 +543,32 @@ export const RightPanel: React.FC<RightPanelProps> = ({
             {/* Active Symbol Details Summary Card */}
             <div className="p-2.5 border-t border-slate-200 dark:border-[#1E2634] bg-slate-50 dark:bg-[#0B0E14] text-[11px] shrink-0">
               <div className="flex items-center justify-between mb-1">
-                <span className="font-display font-semibold text-slate-900 dark:text-white">
+                <span className="font-display font-semibold text-slate-900 dark:text-white truncate pr-2">
                   {activeSlot.displayName}
                 </span>
-                <span className="text-[10px] text-slate-400 uppercase">
-                  {activeSlot.provider}
-                </span>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {onOpenSymbolDetail && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onOpenSymbolDetail({
+                          provider: activeSlot.provider,
+                          symbol: activeSlot.symbol,
+                          displayName: activeSlot.displayName,
+                          precision: activeSlot.precision,
+                          category: activeSlot.provider === 'binance' ? 'crypto' : 'forex',
+                        })
+                      }
+                      className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#2962FF]/12 text-[#2962FF] hover:bg-[#2962FF] hover:text-white text-[10px] font-semibold transition-colors"
+                    >
+                      <Gauge className="w-3 h-3" />
+                      Technicals
+                    </button>
+                  )}
+                  <span className="text-[10px] text-slate-400 uppercase">
+                    {activeSlot.provider}
+                  </span>
+                </div>
               </div>
               <div className="grid grid-cols-2 gap-x-3 gap-y-0.5 font-mono-tabular text-[10.5px]">
                 <div className="flex justify-between">
@@ -549,6 +602,8 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                   <span>
                     {activeTickerDetail
                       ? formatPrice(activeTickerDetail.high24h, activeSlot.precision)
+                      : activeLiveQuote?.high24h
+                      ? formatPrice(activeLiveQuote.high24h, activeSlot.precision)
                       : '—'}
                   </span>
                 </div>
@@ -557,6 +612,8 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                   <span>
                     {activeTickerDetail
                       ? formatPrice(activeTickerDetail.low24h, activeSlot.precision)
+                      : activeLiveQuote?.low24h
+                      ? formatPrice(activeLiveQuote.low24h, activeSlot.precision)
                       : '—'}
                   </span>
                 </div>

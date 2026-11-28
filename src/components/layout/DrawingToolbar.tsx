@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import {
   Activity,
-  ChevronRight,
   Crosshair,
   Eraser,
   Eye,
@@ -18,10 +17,10 @@ import {
   Trash2,
   TrendingUp,
   Unlock,
-  X,
   ZoomIn,
 } from 'lucide-react';
 import type { CursorMode, DrawingToolType } from '../../types/trading';
+import { MobileDrawingsSheet } from './MobileDrawingsSheet';
 
 interface DrawingToolbarProps {
   activeTool: DrawingToolType;
@@ -32,6 +31,7 @@ interface DrawingToolbarProps {
   drawingsLocked: boolean;
   drawingsHidden: boolean;
   favoriteTools: DrawingToolType[];
+  showFavoritesFloatingBar?: boolean;
   mobileOpen?: boolean;
   onCloseMobile?: () => void;
   onSelectTool: (tool: DrawingToolType) => void;
@@ -42,6 +42,8 @@ interface DrawingToolbarProps {
   onToggleLockAll: () => void;
   onToggleHideAll: () => void;
   onToggleFavoriteTool: (tool: DrawingToolType) => void;
+  onToggleFavoritesFloatingBar?: () => void;
+  onZoomOut?: () => void;
   onClearAllDrawings: () => void;
 }
 
@@ -187,6 +189,7 @@ export const DrawingToolbar: React.FC<DrawingToolbarProps> = ({
   drawingsLocked,
   drawingsHidden,
   favoriteTools,
+  showFavoritesFloatingBar,
   mobileOpen,
   onCloseMobile,
   onSelectTool,
@@ -197,11 +200,18 @@ export const DrawingToolbar: React.FC<DrawingToolbarProps> = ({
   onToggleLockAll,
   onToggleHideAll,
   onToggleFavoriteTool,
+  onToggleFavoritesFloatingBar,
+  onZoomOut,
   onClearAllDrawings,
 }) => {
   const [openFlyout, setOpenFlyout] = useState<string | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
-  const [showFavBar, setShowFavBar] = useState(false);
+  const [localShowFavBar, setLocalShowFavBar] = useState(false);
+  const isFavBarShown = showFavoritesFloatingBar ?? localShowFavBar;
+  const toggleFavBar = () => {
+    if (onToggleFavoritesFloatingBar) onToggleFavoritesFloatingBar();
+    else setLocalShowFavBar((v) => !v);
+  };
   const [lastToolPerGroup, setLastToolPerGroup] = useState<Record<string, DrawingToolType>>({
     lines: 'trendline',
     fib: 'fib_retracement',
@@ -453,138 +463,34 @@ export const DrawingToolbar: React.FC<DrawingToolbarProps> = ({
         <button
           type="button"
           title="Toggle Floating Favorite Tools Strip"
-          onClick={() => setShowFavBar((v) => !v)}
-          className={`${btnBase} mt-auto ${showFavBar ? 'text-amber-400 bg-amber-400/10' : idleCls}`}
+          onClick={toggleFavBar}
+          className={`${btnBase} mt-auto ${isFavBarShown ? 'text-amber-400 bg-amber-400/10' : idleCls}`}
         >
-          <Star className="w-3.5 h-3.5" fill={showFavBar ? 'currentColor' : 'none'} />
+          <Star className="w-3.5 h-3.5" fill={isFavBarShown ? 'currentColor' : 'none'} />
         </button>
       </aside>
 
-      {/* Floating Favorite Tools Strip */}
-      {showFavBar && favoriteTools.length > 0 && (
-        <div className="hidden min-[600px]:flex fixed bottom-12 left-14 z-30 items-center gap-1 px-2 py-1 rounded-lg bg-white/95 dark:bg-[#191F2D]/95 border border-slate-200 dark:border-[#2A3447] shadow-lg">
-          {favoriteTools.map((toolId) => (
-            <button
-              key={toolId}
-              type="button"
-              onClick={() => onSelectTool(toolId)}
-              className={`px-2 py-1 text-[11px] rounded capitalize whitespace-nowrap ${
-                activeTool === toolId
-                  ? 'bg-[#2962FF] text-white font-semibold'
-                  : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#232B3D]'
-              }`}
-            >
-              {toolId.replace(/_/g, ' ')}
-            </button>
-          ))}
-        </div>
-      )}
-
-      {/* Mobile Slide-Up Drawing Tool Sheet (<600px) */}
-      {mobileOpen && (
-        <div
-          className="fixed inset-0 z-50 bg-black/55 flex flex-col justify-end min-[600px]:hidden"
-          onClick={onCloseMobile}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="max-h-[78vh] rounded-t-2xl bg-white dark:bg-[#131722] border-t border-slate-200 dark:border-[#2A3447] flex flex-col overflow-hidden"
-          >
-            <div className="flex items-center justify-between px-4 py-3 border-b border-slate-200 dark:border-[#1E2634]">
-              <span className="font-display font-semibold text-sm text-slate-900 dark:text-white">
-                Drawing Tools & Controls
-              </span>
-              <button type="button" onClick={onCloseMobile} className="p-1 text-slate-400">
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="flex flex-wrap gap-1.5 px-3 py-2 border-b border-slate-200 dark:border-[#1E2634] text-xs">
-              <button
-                type="button"
-                onClick={() => pickTool('cursor')}
-                className={`px-2.5 py-1 rounded border ${
-                  activeTool === 'cursor'
-                    ? 'bg-[#2962FF] text-white border-[#2962FF]'
-                    : 'border-slate-200 dark:border-[#2A3447]'
-                }`}
-              >
-                Pointer
-              </button>
-              <button
-                type="button"
-                onClick={() => pickTool('ruler')}
-                className={`px-2.5 py-1 rounded border ${
-                  activeTool === 'ruler'
-                    ? 'bg-[#2962FF] text-white border-[#2962FF]'
-                    : 'border-slate-200 dark:border-[#2A3447]'
-                }`}
-              >
-                Measure
-              </button>
-              <button
-                type="button"
-                onClick={onCycleMagnet}
-                className={`px-2.5 py-1 rounded border ${
-                  magnetStrength !== 'off'
-                    ? 'bg-[#2962FF]/15 text-[#2962FF] border-[#2962FF]'
-                    : 'border-slate-200 dark:border-[#2A3447]'
-                }`}
-              >
-                Magnet: {magnetStrength}
-              </button>
-              <button
-                type="button"
-                onClick={onToggleStayInDrawing}
-                className={`px-2.5 py-1 rounded border ${
-                  stayInDrawingMode
-                    ? 'bg-[#2962FF]/15 text-[#2962FF] border-[#2962FF]'
-                    : 'border-slate-200 dark:border-[#2A3447]'
-                }`}
-              >
-                Keep Drawing
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  onCloseMobile?.();
-                  setConfirmClear(true);
-                }}
-                className="px-2.5 py-1 rounded border border-[#F23645]/40 text-[#F23645]"
-              >
-                Clear All
-              </button>
-            </div>
-
-            <div className="flex-1 overflow-y-auto p-3 space-y-3">
-              {GROUPS.map((grp) => (
-                <div key={grp.id}>
-                  <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-400 mb-1.5 flex items-center gap-1">
-                    <ChevronRight className="w-3 h-3" />
-                    {grp.label}
-                  </div>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    {grp.tools.map((t) => (
-                      <button
-                        key={t.id}
-                        type="button"
-                        onClick={() => pickTool(t.id)}
-                        className={`text-left px-2.5 py-1.5 rounded text-xs border truncate ${
-                          activeTool === t.id
-                            ? 'bg-[#2962FF] text-white border-[#2962FF] font-semibold'
-                            : 'border-slate-200 dark:border-[#1E2634] text-slate-700 dark:text-slate-200'
-                        }`}
-                      >
-                        {t.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Mobile Drawings bottom sheet (<600px) */}
+      <MobileDrawingsSheet
+        open={!!mobileOpen}
+        activeTool={activeTool}
+        favoriteTools={favoriteTools}
+        magnetStrength={magnetStrength}
+        stayInDrawingMode={stayInDrawingMode}
+        drawingsLocked={drawingsLocked}
+        drawingsHidden={drawingsHidden}
+        showFavoritesOnChart={isFavBarShown}
+        onClose={() => onCloseMobile?.()}
+        onSelectTool={onSelectTool}
+        onToggleFavorite={onToggleFavoriteTool}
+        onCycleMagnet={onCycleMagnet}
+        onToggleStayInDrawing={onToggleStayInDrawing}
+        onToggleLockAll={onToggleLockAll}
+        onToggleHideAll={onToggleHideAll}
+        onRequestRemoveAll={() => setConfirmClear(true)}
+        onToggleShowFavorites={toggleFavBar}
+        onZoomOut={() => onZoomOut?.()}
+      />
 
       {/* Clear All Confirmation Modal */}
       {confirmClear && (

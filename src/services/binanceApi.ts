@@ -357,7 +357,10 @@ export function subscribeBinanceKline(
 }
 
 export const binanceDataSource: DataSource = {
-  history: fetchBinanceKlines,
+  // DataSource contract is history(symbol, tf, endTime?, limit?) — fetchBinanceKlines takes (limit, endTime).
+  // Passing them straight through swapped the args (endTime became 1000ms => empty history => one live candle).
+  history: (symbol: string, tf: Timeframe, endTime?: number, limit = 1000) =>
+    fetchBinanceKlines(symbol, tf, limit, endTime),
   subscribe: subscribeBinanceKline,
 };
 

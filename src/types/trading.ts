@@ -90,6 +90,11 @@ export interface SymbolInfo {
   quoteAsset?: string;
   precision: number;
   marketDisplay?: string;
+  submarketDisplay?: string;
+  aliases?: string[];
+  exchangeIsOpen?: boolean;
+  pip?: number;
+  isFormula?: boolean;
 }
 
 export interface TickerSnapshot {
@@ -421,10 +426,17 @@ export interface ChartSettings {
   bearBorder: string;
   bullWick: string;
   bearWick: string;
+  colorBarsBasedOnPrevClose?: boolean;
+  showBody?: boolean;
+  showBorders?: boolean;
+  showWicks?: boolean;
   precisionMode: 'auto' | number;
   timezone: ChartTimezone;
   statusLine: {
     showSymbol: boolean;
+    showLogo?: boolean;
+    showTitleMode?: 'description' | 'ticker';
+    showMarketStatus?: boolean;
     showOHLC: boolean;
     showChange: boolean;
     showVolume: boolean;
@@ -438,16 +450,45 @@ export interface ChartSettings {
     showCountdown: boolean;
     showHighLow: boolean;
     showIndicatorLabels: boolean;
+    showSymbolNameLabel?: boolean;
+    showPlusButton?: boolean;
+    textSize?: number;
+    scaleLineColor?: string;
+    scaleTextColor?: string;
   };
   canvas: {
     gridStyle: 'both' | 'vert' | 'horiz' | 'none';
     crosshairStyle: 'dashed' | 'solid' | 'dotted';
     showWatermark: boolean;
+    watermarkMode?: 'replay' | 'always' | 'off';
+    watermarkColor?: string;
+    watermarkOpacity?: number;
     topMarginPct: number;
     bottomMarginPct: number;
     rightOffsetBars: number;
+    navButtonsMode?: 'hover' | 'always' | 'never';
+    paneButtonsMode?: 'hover' | 'always' | 'never';
     customBgDark?: string;
     customBgLight?: string;
+    gridColorDark?: string;
+    gridColorLight?: string;
+  };
+  trading?: {
+    showBuySellButtons: boolean;
+    instantOrderPlacement: boolean;
+    showPositions: boolean;
+    showOrders: boolean;
+    showExecutions: boolean;
+    extendOrderLines: boolean;
+  };
+  alertsSettings?: {
+    showAlertLines: boolean;
+    onlyActiveAlerts: boolean;
+    alertLineColor: string;
+  };
+  events?: {
+    showSessionBreaks: boolean;
+    showEconomicSessions: boolean;
   };
 }
 
@@ -638,6 +679,22 @@ export interface SavedScreen {
   timeframe: Timeframe;
 }
 
+export interface PublishedIdea {
+  id: string;
+  title: string;
+  notes: string;
+  bias: 'long' | 'short' | 'neutral';
+  provider: ProviderId;
+  symbol: string;
+  displayName: string;
+  timeframe: Timeframe;
+  entryPrice: number;
+  indicators: string[];
+  drawingsCount: number;
+  snapshotSlot: ChartSlotConfig;
+  createdAt: number;
+}
+
 export interface WorkspaceState {
   theme: 'dark' | 'light';
   layout: LayoutMode;
@@ -654,6 +711,10 @@ export interface WorkspaceState {
   customScripts: CustomScript[];
   favoriteTimeframes: Timeframe[];
   favoriteTools: DrawingToolType[];
+  favoriteIndicators?: IndicatorId[];
+  showFavoritesFloatingBar?: boolean;
+  favoriteBarPos?: { x: number; y: number };
+  publishedIdeas?: PublishedIdea[];
   chartSettings: ChartSettings;
   indicatorTemplates: IndicatorTemplate[];
   namedLayouts: NamedLayout[];

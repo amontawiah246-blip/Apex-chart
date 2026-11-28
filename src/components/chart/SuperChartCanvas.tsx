@@ -561,9 +561,12 @@ export const SuperChartCanvas = forwardRef<SuperChartCanvasHandle, SuperChartCan
       const bg = isDark
         ? chartSettings.canvas.customBgDark || '#0B0E14'
         : chartSettings.canvas.customBgLight || '#FFFFFF';
-      const gridColor = isDark ? 'rgba(30, 38, 52, 0.72)' : 'rgba(226, 232, 240, 0.85)';
-      const borderColor = isDark ? '#1E2634' : '#E2E8F0';
-      const axisText = isDark ? '#8A94A6' : '#64748B';
+      const gridColor = isDark
+        ? chartSettings.canvas.gridColorDark || 'rgba(30, 38, 52, 0.72)'
+        : chartSettings.canvas.gridColorLight || 'rgba(226, 232, 240, 0.85)';
+      const borderColor = chartSettings.scales.scaleLineColor || (isDark ? '#1E2634' : '#E2E8F0');
+      const axisText = chartSettings.scales.scaleTextColor || (isDark ? '#8A94A6' : '#64748B');
+      const axisFontSize = chartSettings.scales.textSize || 10.5;
       const bullCol = chartSettings.bullBody || '#089981';
       const bearCol = chartSettings.bearBody || '#F23645';
 
@@ -685,9 +688,12 @@ export const SuperChartCanvas = forwardRef<SuperChartCanvasHandle, SuperChartCan
       ctx.clip();
 
       // Watermark
-      if (chartSettings.canvas.showWatermark) {
+      const wmMode = chartSettings.canvas.watermarkMode ?? (chartSettings.canvas.showWatermark ? 'always' : 'off');
+      const showWm = wmMode === 'always' || (wmMode === 'replay' && replayCutoffTime !== null);
+      if (showWm && chartSettings.canvas.showWatermark) {
         ctx.save();
-        ctx.fillStyle = isDark ? 'rgba(138, 148, 166, 0.06)' : 'rgba(100, 116, 139, 0.07)';
+        ctx.globalAlpha = chartSettings.canvas.watermarkOpacity ?? 0.08;
+        ctx.fillStyle = chartSettings.canvas.watermarkColor || (isDark ? '#8A94A6' : '#64748B');
         ctx.font = '700 34px "Plus Jakarta Sans", sans-serif';
         ctx.textAlign = 'center';
         ctx.fillText(`${slot.symbol} · ${slot.timeframe}`, chartX + chartW / 2, mainH / 2 + 10);
@@ -704,6 +710,28 @@ export const SuperChartCanvas = forwardRef<SuperChartCanvasHandle, SuperChartCan
             ctx.fillRect(x - bw / 2, 0, bw, mainH);
           }
         }
+      }
+
+      // Session Breaks (00:00 UTC day boundaries)
+      if (chartSettings.events?.showSessionBreaks) {
+        ctx.save();
+        ctx.strokeStyle = isDark ? 'rgba(148, 163, 184, 0.18)' : 'rgba(100, 116, 139, 0.2)';
+        ctx.setLineDash([4, 4]);
+        let prevDay = -1;
+        for (let i = leftIdx; i <= rightIdx; i++) {
+          const b = bars[i];
+          if (!b) continue;
+          const day = Math.floor(b.time / 86400000);
+          if (prevDay !== -1 && day !== prevDay) {
+            const sx = Math.round(indexToX(i, chartX, chartW, bars.length)) + 0.5;
+            ctx.beginPath();
+            ctx.moveTo(sx, 0);
+            ctx.lineTo(sx, mainH);
+            ctx.stroke();
+          }
+          prevDay = day;
+        }
+        ctx.restore();
       }
 
       // Gridlines
@@ -1017,10 +1045,15 @@ export const SuperChartCanvas = forwardRef<SuperChartCanvasHandle, SuperChartCan
       } else {
         // Candlesticks, Hollow, Volume Candles, Heikin Ashi, Renko, Kagi, Line Break, Range, Volume Footprint, Session VP / TPO base candles
         const tfMs = timeframeToMs(slot.timeframe);
+        const showBody = chartSettings.showBody !== false;
+        const showBorders = chartSettings.showBorders !== false;
+        const showWicks = chartSettings.showWicks !== false;
+        const colorByPrevClose = Boolean(chartSettings.colorBarsBasedOnPrevClose);
         for (let i = leftIdx; i <= rightIdx; i++) {
           const b = bars[i];
+          const prevB = i > 0 ? bars[i - 1] : null;
           const x = indexToX(i, chartX, chartW, bars.length);
-          const isUp = b.close >= b.open;
+          const isUp = colorByPrevClose && prevB ? b.close >= prevB.close : b.close >= b.open;
           const bodyCol = isUp ? bullCol : bearCol;
           const borderCol = isUp ? chartSettings.bullBorder || bodyCol : chartSettings.bearBorder || bodyCol;
           const wickCol = isUp ? chartSettings.bullWick || bodyCol : chartSettings.bearWick || bodyCol;
@@ -1038,27 +1071,37 @@ export const SuperChartCanvas = forwardRef<SuperChartCanvasHandle, SuperChartCan
             w = Math.max(2, Math.min(bw * 0.95, candleBodyW * ratio));
           }
 
-          ctx.strokeStyle = wickCol;
-          ctx.lineWidth = Math.max(1, Math.min(1.6, bw * 0.12));
-          ctx.beginPath();
-          ctx.moveTo(x, hy);
-          ctx.lineTo(x, ly);
-          ctx.stroke();
+          if (showWicks) {
+            ctx.strokeStyle = wickCol;
+            ctx.lineWidth = Math.max(1, Math.min(1.6, bw * 0.12));
+            ctx.beginPath();
+            ctx.moveTo(x, hy);
+            ctx.lineTo(x, ly);
+            ctx.stroke();
+          }
 
-          if (slot.chartType === 'hollow' && isUp) {
-            ctx.fillStyle = bg;
-            ctx.fillRect(x - w / 2, bodyTop, w, bodyH);
-            ctx.strokeStyle = borderCol;
-            ctx.lineWidth = 1.25;
-            ctx.strokeRect(x - w / 2, bodyTop, w, bodyH);
-          } else {
-            ctx.fillStyle = bodyCol;
-            ctx.fillRect(x - w / 2, bodyTop, w, bodyH);
-            if (borderCol !== bodyCol) {
-              ctx.strokeStyle = borderCol;
-              ctx.lineWidth = 1;
-              ctx.strokeRect(x - w / 2, bodyTop, w, bodyH);
+          if (showBody) {
+            if (slot.chartType === 'hollow' && isUp) {
+              ctx.fillStyle = bg;
+              ctx.fillRect(x - w / 2, bodyTop, w, bodyH);
+              if (showBorders) {
+                ctx.strokeStyle = borderCol;
+                ctx.lineWidth = 1.25;
+                ctx.strokeRect(x - w / 2, bodyTop, w, bodyH);
+              }
+            } else {
+              ctx.fillStyle = bodyCol;
+              ctx.fillRect(x - w / 2, bodyTop, w, bodyH);
+              if (showBorders && borderCol !== bodyCol) {
+                ctx.strokeStyle = borderCol;
+                ctx.lineWidth = 1;
+                ctx.strokeRect(x - w / 2, bodyTop, w, bodyH);
+              }
             }
+          } else if (showBorders) {
+            ctx.strokeStyle = borderCol;
+            ctx.lineWidth = 1;
+            ctx.strokeRect(x - w / 2, bodyTop, w, bodyH);
           }
 
           // Footprint delta overlay inside wide bars or recent Binance aggTrades
@@ -1301,7 +1344,13 @@ export const SuperChartCanvas = forwardRef<SuperChartCanvasHandle, SuperChartCan
         ctx.restore();
       }
 
-      renderTradingLines(ctx, mapper, positions, orders, alerts, lastBar.close);
+      renderTradingLines(ctx, mapper, positions, orders, alerts, lastBar.close, {
+        showPositions: chartSettings.trading?.showPositions ?? true,
+        showOrders: chartSettings.trading?.showOrders ?? true,
+        showAlertLines: chartSettings.alertsSettings?.showAlertLines ?? true,
+        onlyActiveAlerts: chartSettings.alertsSettings?.onlyActiveAlerts ?? true,
+        alertLineColor: chartSettings.alertsSettings?.alertLineColor,
+      });
 
       // User Drawings (Main pane)
       const visibleDrawings = slot.drawings
@@ -1515,7 +1564,7 @@ export const SuperChartCanvas = forwardRef<SuperChartCanvasHandle, SuperChartCan
       ctx.stroke();
 
       // Main price ticks
-      ctx.font = '500 10.5px "JetBrains Mono", monospace';
+      ctx.font = `500 ${axisFontSize}px "JetBrains Mono", monospace`;
       ctx.fillStyle = axisText;
       for (let g = 1; g < priceSteps; g++) {
         const y = (mainH / priceSteps) * g;
@@ -1660,14 +1709,16 @@ export const SuperChartCanvas = forwardRef<SuperChartCanvasHandle, SuperChartCan
           ctx.font = '600 10px "JetBrains Mono", monospace';
           ctx.fillText(pStr, axisX + 7, chY + 3.5);
 
-          const plusX = chartSettings.scales.side === 'left' ? chartX + 10 : chartW - 10;
-          ctx.fillStyle = '#2962FF';
-          ctx.beginPath();
-          ctx.arc(plusX, chY, 8, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.fillStyle = '#FFFFFF';
-          ctx.font = '700 12px "DM Sans", sans-serif';
-          ctx.fillText('+', plusX - 3.5, chY + 4);
+          if (chartSettings.scales.showPlusButton !== false) {
+            const plusX = chartSettings.scales.side === 'left' ? chartX + 10 : chartW - 10;
+            ctx.fillStyle = '#2962FF';
+            ctx.beginPath();
+            ctx.arc(plusX, chY, 8, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = '#FFFFFF';
+            ctx.font = '700 12px "DM Sans", sans-serif';
+            ctx.fillText('+', plusX - 3.5, chY + 4);
+          }
         }
       }
 
@@ -1689,6 +1740,7 @@ export const SuperChartCanvas = forwardRef<SuperChartCanvasHandle, SuperChartCan
       positions,
       precision,
       replayPickingStart,
+      replayCutoffTime,
       selectedDrawingId,
       slot.autoScale,
       slot.baselineLevel,
@@ -1887,11 +1939,13 @@ export const SuperChartCanvas = forwardRef<SuperChartCanvasHandle, SuperChartCan
       }
 
       // Quick '+' Alert trigger near price axis
-      const plusX = isLeftAxis ? chartX + 10 : chartW - 10;
-      if (Math.abs(x - plusX) <= 14 && y <= mainH && latestMapperRef.current) {
-        const { point } = getAnchorFromPointer(x, y);
-        onQuickAlertAtPrice(point.price);
-        return;
+      if (chartSettings.scales.showPlusButton !== false) {
+        const plusX = isLeftAxis ? chartX + 10 : chartW - 10;
+        if (Math.abs(x - plusX) <= 14 && y <= mainH && latestMapperRef.current) {
+          const { point } = getAnchorFromPointer(x, y);
+          onQuickAlertAtPrice(point.price);
+          return;
+        }
       }
 
       if (onAxisX && y < mainH) {
@@ -2344,19 +2398,20 @@ export const SuperChartCanvas = forwardRef<SuperChartCanvasHandle, SuperChartCan
       const x = e.clientX - rect.left;
       const { chartX, chartW } = getLayoutGeometry();
 
-      if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
-        viewRef.current.rightOffset = Math.max(
-          -bars.length + 5,
-          Math.min(120, viewRef.current.rightOffset - e.deltaX / viewRef.current.barWidth)
-        );
-      } else {
+      const delta = e.deltaX !== 0 ? e.deltaX : e.deltaY;
+      if (e.ctrlKey || e.metaKey) {
         const prevBw = viewRef.current.barWidth;
         const anchorIdx = xToIndexFloat(x, chartX, chartW, bars.length);
-        const factor = e.deltaY < 0 ? 1.12 : 0.89;
+        const factor = delta < 0 ? 1.12 : 0.89;
         const nextBw = Math.max(2, Math.min(48, prevBw * factor));
         viewRef.current.barWidth = nextBw;
         const rightBarFloat = anchorIdx + (chartX + chartW - x - nextBw / 2) / nextBw;
         viewRef.current.rightOffset = rightBarFloat - (bars.length - 1);
+      } else {
+        viewRef.current.rightOffset = Math.max(
+          -bars.length + 5,
+          Math.min(120, viewRef.current.rightOffset + delta / (viewRef.current.barWidth * 1.2))
+        );
       }
       onTimeWindowChange?.(viewRef.current.barWidth, viewRef.current.rightOffset);
       setRenderTick((t) => t + 1);

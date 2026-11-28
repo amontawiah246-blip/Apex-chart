@@ -8,6 +8,7 @@ import {
   CandlestickChart,
   ChevronDown,
   Download,
+  Gauge,
   GitCompare,
   LayoutGrid,
   Moon,
@@ -65,6 +66,9 @@ interface TopToolbarProps {
   onToggleTheme: () => void;
   onExportWorkspace: () => void;
   onImportWorkspace: (file: File) => void;
+  onOpenTechnicals: () => void;
+  onOpenAnalysisHub: () => void;
+  hiddenOnMobile?: boolean;
 }
 
 const ALL_TIMEFRAMES: { tf: Timeframe; label: string }[] = [
@@ -177,6 +181,9 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   onToggleTheme,
   onExportWorkspace,
   onImportWorkspace,
+  onOpenTechnicals,
+  onOpenAnalysisHub,
+  hiddenOnMobile = false,
 }) => {
   const [openMenu, setOpenMenu] = useState<'tf' | 'type' | 'layout' | 'goto' | 'more' | null>(null);
   const [customTfNum, setCustomTfNum] = useState('45');
@@ -193,7 +200,11 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
     : [...favoriteTimeframes, activeSlot.timeframe];
 
   return (
-    <header className="relative z-30 h-11 flex items-center justify-between gap-1.5 px-2.5 bg-white dark:bg-[#131722] border-b border-slate-200 dark:border-[#1E2634] select-none">
+    <header
+      className={`relative z-30 h-11 flex items-center justify-between gap-1.5 px-2.5 bg-white dark:bg-[#131722] border-b border-slate-200 dark:border-[#1E2634] select-none ${
+        hiddenOnMobile ? 'max-[599px]:hidden' : ''
+      }`}
+    >
       {/* Left Zone: Brand + Symbol + Timeframes + Chart Type + Studies */}
       <div className="flex items-center gap-1 min-w-0 overflow-x-auto no-scrollbar">
         <div className="flex items-center gap-1.5 pr-1.5 border-r border-slate-200 dark:border-[#1E2634] shrink-0">
@@ -286,6 +297,16 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
         <button type="button" onClick={onOpenAlertModal} className={btnCls} title="Create Alert">
           <Bell className="w-3.5 h-3.5 text-slate-500 dark:text-[#8A94A6]" />
           <span className="hidden lg:inline">Alert</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenTechnicals}
+          className={btnCls}
+          title="26-Indicator Technicals, Gauges & Pivot Levels"
+        >
+          <Gauge className="w-3.5 h-3.5 text-[#089981]" />
+          <span className="hidden xl:inline">Technicals</span>
         </button>
 
         <button
@@ -651,6 +672,17 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
               onClick={(e) => e.stopPropagation()}
               className="absolute top-11 right-2 w-56 py-1.5 rounded-lg bg-white dark:bg-[#191F2D] border border-slate-200 dark:border-[#2A3447] shadow-xl text-xs"
             >
+              <button
+                type="button"
+                onClick={() => {
+                  onOpenAnalysisHub();
+                  setOpenMenu(null);
+                }}
+                className="w-full flex items-center gap-2 px-3 py-2 text-[#2962FF] font-semibold hover:bg-slate-100 dark:hover:bg-[#232B3D]"
+              >
+                <LayoutGrid className="w-3.5 h-3.5" />
+                Open Chart Hub (All Tools)
+              </button>
               <button
                 type="button"
                 onClick={() => {

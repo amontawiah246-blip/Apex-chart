@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Bar, CompareOverlay, ConnectionStatus, ProviderId, Timeframe } from '../types/trading';
 import { getDataSource } from '../services/marketDataAdapter';
 import { fetchBinanceAggTrades, type AggTrade } from '../services/binanceApi';
+import { subscribeDerivCandles } from '../services/derivApi';
 
 function mergeBars(existing: Bar[], incoming: Bar[]): Bar[] {
   const map = new Map<number, Bar>();
@@ -40,6 +41,110 @@ function upsertLiveBar(prev: Bar[], nextBar: Bar): Bar[] {
   return prev;
 }
 
+export function inferProviderForToken(tok: string): ProviderId {
+  const up = tok.toUpperCase();
+  if (
+    up.startsWith('FRX') ||
+    up.startsWith('OTC_') ||
+    up.startsWith('R_') ||
+    up.startsWith('1HZ') ||
+    up.startsWith('BOOM') ||
+    up.startsWith('CRASH') ||
+    up.startsWith('WLD') ||
+    up.startsWith('JD') ||
+    up.startsWith('STP')
+  ) {
+    return 'deriv';
+  }
+  return 'binance';
+}
+
+export interface ParsedFormula {
+  lhs: string;
+  op: '+' | '-' | '*' | '/';
+  rhs: string;
+}
+
+export function parseFormulaExpression(raw: string): ParsedFormula | null {
+  const cleaned = raw.trim().replace(/^=/, '').replace(/\s+/g, '');
+  const m = cleaned.match(/^([A-Za-z0-9_.]+)([+\-*/])([A-Za-z0-9_.]+)$/);
+  if (!m) return null;
+  return { lhs: m[1], op: m[2] as ParsedFormula['op'], rhs: m[3] };
+}
+
+function combineBarsFormula(
+  lhsBars: Bar[] | number,
+  rhsBars: Bar[] | number,
+  op: '+' | '-' | '*' | '/'
+): Bar[] {
+  const applyOp = (a: number, b: number) => {
+    if (op === '+') return a + b;
+    if (op === '-') return a - b;
+    if (op === '*') return a * b;
+    return b !== 0 ? a / b : a;
+  };
+
+  if (typeof lhsBars === 'number' && Array.isArray(rhsBars)) {
+    return rhsBars.map((b) => {
+      const o = applyOp(lhsBars, b.open);
+      const c = applyOp(lhsBars, b.close);
+      const h = applyOp(lhsBars, b.high);
+      const l = applyOp(lhsBars, b.low);
+      return {
+        ...b,
+        open: o,
+        close: c,
+        high: Math.max(o, c, h, l),
+        low: Math.min(o, c, h, l),
+      };
+    });
+  }
+
+  if (Array.isArray(lhsBars) && typeof rhsBars === 'number') {
+    return lhsBars.map((b) => {
+      const o = applyOp(b.open, rhsBars);
+      const c = applyOp(b.close, rhsBars);
+      const h = applyOp(b.high, rhsBars);
+      const l = applyOp(b.low, rhsBars);
+      return {
+        ...b,
+        open: o,
+        close: c,
+        high: Math.max(o, c, h, l),
+        low: Math.min(o, c, h, l),
+      };
+    });
+  }
+
+  if (Array.isArray(lhsBars) && Array.isArray(rhsBars)) {
+    const rhsMap = new Map<number, Bar>();
+    for (const rb of rhsBars) rhsMap.set(rb.time, rb);
+    const out: Bar[] = [];
+    let lastRhs: Bar | null = rhsBars[0] || null;
+    for (const lb of lhsBars) {
+      const rb: Bar | null = rhsMap.get(lb.time) ?? lastRhs;
+      if (!rb) continue;
+      lastRhs = rb;
+      const o = applyOp(lb.open, rb.open);
+      const c = applyOp(lb.close, rb.close);
+      const h = applyOp(lb.high, op === '/' || op === '-' ? rb.low : rb.high);
+      const l = applyOp(lb.low, op === '/' || op === '-' ? rb.high : rb.low);
+      out.push({
+        time: lb.time,
+        open: o,
+        close: c,
+        high: Math.max(o, c, h, l),
+        low: Math.min(o, c, h, l),
+        volume: lb.volume + rb.volume,
+        closed: lb.closed,
+        isTickVolume: lb.isTickVolume,
+      });
+    }
+    return out;
+  }
+  return [];
+}
+
 export function useChartData(
   provider: ProviderId,
   symbol: string,
@@ -53,6 +158,7 @@ export function useChartData(
   const [loadingMore, setLoadingMore] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<ConnectionStatus>('connecting');
+  const [marketClosed, setMarketClosed] = useState<boolean>(false);
   const [compareSeries, setCompareSeries] = useState<Record<string, Bar[]>>({});
   const [aggTrades, setAggTrades] = useState<AggTrade[]>([]);
 
@@ -72,8 +178,44 @@ export function useChartData(
     lastEmittedTickRef.current = '';
     setLoading(true);
     setError(null);
+    setMarketClosed(false);
     setStatus('connecting');
     setBars([]);
+
+    const formula = symbol.startsWith('=') ? parseFormulaExpression(symbol) : null;
+    if (formula) {
+      const fetchLeg = async (tok: string): Promise<Bar[] | number> => {
+        const n = Number(tok);
+        if (Number.isFinite(n) && tok !== '') return n;
+        const p = inferProviderForToken(tok);
+        const src = getDataSource(p);
+        return src.history(tok, timeframe, undefined, 1000);
+      };
+
+      Promise.all([fetchLeg(formula.lhs), fetchLeg(formula.rhs)])
+        .then(([lData, rData]) => {
+          if (!active) return;
+          const combined = combineBarsFormula(lData, rData, formula.op);
+          if (combined.length === 0) {
+            setError(`Could not evaluate formula ${symbol}. Verify both symbols exist.`);
+            setStatus('error');
+          } else {
+            setBars(combined);
+            setStatus('connected');
+          }
+          setLoading(false);
+        })
+        .catch((err) => {
+          if (!active) return;
+          setError(err instanceof Error ? err.message : `Failed to load formula ${symbol}`);
+          setStatus('error');
+          setLoading(false);
+        });
+
+      return () => {
+        active = false;
+      };
+    }
 
     const source = getDataSource(provider);
     let unsub: (() => void) | null = null;
@@ -83,6 +225,9 @@ export function useChartData(
         .history(symbol, timeframe, undefined, 1000)
         .then((hist) => {
           if (!active) return;
+          if (hist.length === 0) {
+            setError(`No historical candles returned for ${symbol} ${timeframe}.`);
+          }
           setBars(hist);
           setLoading(false);
           unsub = source.subscribe(
@@ -108,9 +253,17 @@ export function useChartData(
           setStatus('error');
         });
     } else {
-      unsub = source.subscribe(
+      unsub = subscribeDerivCandles(
         symbol,
         timeframe,
+        (hist) => {
+          if (!active) return;
+          if (hist.length === 0) {
+            setError(`No historical candles returned for ${symbol} ${timeframe}.`);
+          }
+          setBars((prev) => (prev.length > 0 ? mergeBars(prev, hist) : hist));
+          setLoading(false);
+        },
         (liveBar) => {
           if (!active) return;
           setBars((prev) => upsertLiveBar(prev, liveBar));
@@ -118,10 +271,8 @@ export function useChartData(
         (s) => {
           if (active) setStatus(s);
         },
-        (hist) => {
-          if (!active) return;
-          setBars((prev) => (prev.length > 0 ? mergeBars(prev, hist) : hist));
-          setLoading(false);
+        (isClosed) => {
+          if (active) setMarketClosed(isClosed);
         }
       );
     }
@@ -144,7 +295,7 @@ export function useChartData(
 
   // Fetch Binance aggTrades when Volume Footprint chart type is active
   useEffect(() => {
-    if (!enableFootprint || provider !== 'binance' || bars.length === 0) {
+    if (!enableFootprint || provider !== 'binance' || symbol.startsWith('=') || bars.length === 0) {
       setAggTrades([]);
       return;
     }
@@ -184,9 +335,12 @@ export function useChartData(
           })
           .catch(() => {});
       } else {
-        const u = src.subscribe(
+        const u = subscribeDerivCandles(
           c.symbol,
           timeframe,
+          (data) => {
+            if (active) setCompareSeries((prev) => ({ ...prev, [c.id]: data }));
+          },
           (bar) => {
             if (active) {
               setCompareSeries((prev) => ({
@@ -194,10 +348,6 @@ export function useChartData(
                 [c.id]: upsertLiveBar(prev[c.id] || [], bar),
               }));
             }
-          },
-          undefined,
-          (data) => {
-            if (active) setCompareSeries((prev) => ({ ...prev, [c.id]: data }));
           }
         );
         unsubs.push(u);
@@ -210,6 +360,7 @@ export function useChartData(
   }, [compares, timeframe]);
 
   const loadOlderBars = useCallback(async () => {
+    if (symbol.startsWith('=')) return;
     if (loadingMoreRef.current || exhaustedHistoryRef.current) return;
     const current = barsRef.current;
     if (current.length === 0) return;
@@ -234,5 +385,6 @@ export function useChartData(
     }
   }, [provider, symbol, timeframe]);
 
-  return { bars, loading, loadingMore, error, status, compareSeries, aggTrades, loadOlderBars };
+  return { bars, loading, loadingMore, error, status, marketClosed, compareSeries, aggTrades, loadOlderBars };
 }
+

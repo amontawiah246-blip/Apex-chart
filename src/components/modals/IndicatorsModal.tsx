@@ -1,8 +1,19 @@
 import React, { useMemo, useState } from 'react';
-import { Activity, BookmarkPlus, Code2, Layers, Plus, Search, Trash2, X } from 'lucide-react';
+import {
+  Activity,
+  BookmarkPlus,
+  Code2,
+  Layers,
+  Plus,
+  Search,
+  Star,
+  Trash2,
+  X,
+} from 'lucide-react';
 import type {
   ChartSlotConfig,
   CustomScript,
+  IndicatorId,
   IndicatorInstance,
   IndicatorSource,
   IndicatorTemplate,
@@ -14,9 +25,11 @@ interface IndicatorsModalProps {
   activeSlot: ChartSlotConfig;
   customScripts: CustomScript[];
   templates: IndicatorTemplate[];
+  favoriteIndicators: IndicatorId[];
   onClose: () => void;
   onAddIndicator: (ind: IndicatorInstance) => void;
   onToggleCustomScript: (scriptId: string) => void;
+  onToggleFavoriteIndicator: (id: IndicatorId) => void;
   onSaveTemplate: (name: string) => void;
   onApplyTemplate: (tpl: IndicatorTemplate) => void;
   onDeleteTemplate: (id: string) => void;
@@ -34,22 +47,25 @@ const SOURCE_OPTIONS: { value: IndicatorSource; label: string }[] = [
 
 const TF_VISIBILITY_OPTIONS = ['1m', '5m', '15m', '1h', '4h', '1d', '1w'];
 
+type PrimaryTab = 'Favorites' | 'My scripts' | 'Technicals' | 'Templates';
+
 export const IndicatorsModal: React.FC<IndicatorsModalProps> = ({
   open,
   activeSlot,
   customScripts,
   templates,
+  favoriteIndicators,
   onClose,
   onAddIndicator,
   onToggleCustomScript,
+  onToggleFavoriteIndicator,
   onSaveTemplate,
   onApplyTemplate,
   onDeleteTemplate,
 }) => {
   const [query, setQuery] = useState('');
-  const [category, setCategory] = useState<
-    'All' | 'Trend' | 'Momentum' | 'Volatility' | 'Volume' | 'Scripts' | 'Templates'
-  >('All');
+  const [primaryTab, setPrimaryTab] = useState<PrimaryTab>('Technicals');
+  const [subCat, setSubCat] = useState<'All' | 'Trend' | 'Momentum' | 'Volatility' | 'Volume'>('All');
   const [configuring, setConfiguring] = useState<IndicatorCatalogItem | null>(null);
   const [paramDraft, setParamDraft] = useState<Record<string, number>>({});
   const [colorDraft, setColorDraft] = useState('#2962FF');
@@ -63,8 +79,8 @@ export const IndicatorsModal: React.FC<IndicatorsModalProps> = ({
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return INDICATOR_CATALOG.filter((item) => {
-      if (category === 'Scripts' || category === 'Templates') return false;
-      if (category !== 'All' && item.category !== category) return false;
+      if (primaryTab === 'Favorites' && !favoriteIndicators.includes(item.id)) return false;
+      if (primaryTab === 'Technicals' && subCat !== 'All' && item.category !== subCat) return false;
       if (!q) return true;
       return (
         item.name.toLowerCase().includes(q) ||
@@ -72,7 +88,7 @@ export const IndicatorsModal: React.FC<IndicatorsModalProps> = ({
         item.description.toLowerCase().includes(q)
       );
     });
-  }, [query, category]);
+  }, [query, primaryTab, subCat, favoriteIndicators]);
 
   if (!open) return null;
 
@@ -105,23 +121,25 @@ export const IndicatorsModal: React.FC<IndicatorsModalProps> = ({
     setConfiguring(null);
   };
 
+  const showCatalog = primaryTab === 'Technicals' || primaryTab === 'Favorites' || query.trim().length > 0;
+
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center pt-12 bg-black/55 backdrop-blur-[1px] p-3"
+      className="fixed inset-0 z-50 flex items-stretch justify-center min-[600px]:items-start min-[600px]:pt-12 bg-black/55 backdrop-blur-[1px] min-[600px]:p-3"
       onClick={onClose}
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-2xl rounded-xl bg-white dark:bg-[#131722] border border-slate-200 dark:border-[#2A3447] shadow-2xl overflow-hidden flex flex-col max-h-[82vh]"
+        className="w-full min-[600px]:max-w-2xl min-[600px]:rounded-2xl bg-white dark:bg-[#131722] min-[600px]:border border-slate-200 dark:border-[#2A3447] shadow-2xl overflow-hidden flex flex-col min-[600px]:max-h-[82vh]"
       >
         <div className="flex items-center justify-between px-4 py-3 border-b border-slate-200 dark:border-[#1E2634]">
-          <span className="font-display font-semibold text-sm text-slate-900 dark:text-white">
-            Indicators, Scripts & Templates ({INDICATOR_CATALOG.length} Built-in)
+          <span className="font-display font-semibold text-base text-slate-900 dark:text-white">
+            Indicators, metrics & strategies
           </span>
           <button
             type="button"
             onClick={onClose}
-            className="p-1 text-slate-400 hover:text-slate-900 dark:hover:text-white"
+            className="p-1.5 rounded-full text-slate-400 hover:text-slate-900 dark:hover:text-white"
           >
             <X className="w-4 h-4" />
           </button>
@@ -134,35 +152,60 @@ export const IndicatorsModal: React.FC<IndicatorsModalProps> = ({
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search SMA, EMA, WMA, HMA, RSI, MACD, StochRSI, Ichimoku, Supertrend, CMF..."
+            placeholder="Search RSI, EMA, MACD, Bollinger, Ichimoku, Supertrend, OBV..."
             className="flex-1 bg-transparent text-sm text-slate-900 dark:text-white focus:outline-none"
           />
+          {query && (
+            <button type="button" onClick={() => setQuery('')} className="text-slate-400 hover:text-slate-600">
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
 
-        <div className="flex items-center gap-1.5 px-4 py-2 border-b border-slate-200 dark:border-[#1E2634] overflow-x-auto">
-          {(['All', 'Trend', 'Momentum', 'Volatility', 'Volume', 'Scripts', 'Templates'] as const).map(
-            (cat) => (
+        {/* Primary Tabs: Personal & Built-in groups */}
+        <div className="flex items-center gap-1.5 px-4 py-2 border-b border-slate-200 dark:border-[#1E2634] overflow-x-auto no-scrollbar">
+          {(['Favorites', 'My scripts', 'Technicals', 'Templates'] as PrimaryTab[]).map((tab) => (
+            <button
+              key={tab}
+              type="button"
+              onClick={() => {
+                setPrimaryTab(tab);
+                setConfiguring(null);
+              }}
+              className={`px-3 py-1.5 text-xs rounded-full whitespace-nowrap transition-colors ${
+                primaryTab === tab
+                  ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900 font-semibold'
+                  : 'text-slate-600 dark:text-[#8A94A6] hover:bg-slate-100 dark:hover:bg-[#191F2D]'
+              }`}
+            >
+              {tab}
+              {tab === 'Favorites' && favoriteIndicators.length > 0 ? ` (${favoriteIndicators.length})` : ''}
+            </button>
+          ))}
+        </div>
+
+        {/* Technicals Sub-Filter Chips */}
+        {primaryTab === 'Technicals' && !configuring && (
+          <div className="flex items-center gap-1.5 px-4 py-1.5 border-b border-slate-100 dark:border-[#1E2634]/60 bg-slate-50/70 dark:bg-[#0B0E14]/50 overflow-x-auto no-scrollbar">
+            {(['All', 'Trend', 'Momentum', 'Volatility', 'Volume'] as const).map((cat) => (
               <button
                 key={cat}
                 type="button"
-                onClick={() => {
-                  setCategory(cat);
-                  setConfiguring(null);
-                }}
-                className={`px-2.5 py-1 text-xs rounded whitespace-nowrap ${
-                  category === cat
+                onClick={() => setSubCat(cat)}
+                className={`px-2.5 py-1 text-[11px] rounded whitespace-nowrap ${
+                  subCat === cat
                     ? 'bg-[#2962FF] text-white font-medium'
-                    : 'text-slate-600 dark:text-[#8A94A6] hover:bg-slate-100 dark:hover:bg-[#191F2D]'
+                    : 'text-slate-500 dark:text-[#8A94A6] hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
                 {cat}
               </button>
-            )
-          )}
-        </div>
+            ))}
+          </div>
+        )}
 
         {configuring ? (
-          <div className="p-4 space-y-4 overflow-y-auto">
+          <div className="p-4 space-y-4 overflow-y-auto flex-1">
             <div className="flex items-center justify-between">
               <div>
                 <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
@@ -175,7 +218,7 @@ export const IndicatorsModal: React.FC<IndicatorsModalProps> = ({
               <button
                 type="button"
                 onClick={() => setConfiguring(null)}
-                className="text-xs text-slate-500 hover:text-slate-900 dark:hover:text-white"
+                className="text-xs text-[#2962FF] hover:underline"
               >
                 Back to list
               </button>
@@ -346,7 +389,7 @@ export const IndicatorsModal: React.FC<IndicatorsModalProps> = ({
           </div>
         ) : (
           <div className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-[#1E2634]/70">
-            {category === 'Templates' && (
+            {primaryTab === 'Templates' && (
               <div className="p-4 space-y-3">
                 <div className="flex items-center gap-2">
                   <input
@@ -354,7 +397,7 @@ export const IndicatorsModal: React.FC<IndicatorsModalProps> = ({
                     value={templateNameDraft}
                     onChange={(e) => setTemplateNameDraft(e.target.value)}
                     placeholder="Save active chart indicators as template..."
-                    className="flex-1 px-2.5 py-1.5 text-xs rounded border border-slate-200 dark:border-[#1E2634] bg-slate-50 dark:bg-[#0B0E14] text-slate-900 dark:text-white"
+                    className="flex-1 px-2.5 py-2 text-xs rounded-lg border border-slate-200 dark:border-[#1E2634] bg-slate-50 dark:bg-[#0B0E14] text-slate-900 dark:text-white"
                   />
                   <button
                     type="button"
@@ -363,7 +406,7 @@ export const IndicatorsModal: React.FC<IndicatorsModalProps> = ({
                       onSaveTemplate(templateNameDraft.trim());
                       setTemplateNameDraft('');
                     }}
-                    className="flex items-center gap-1 px-3 py-1.5 rounded bg-[#2962FF] text-white text-xs font-semibold disabled:opacity-40"
+                    className="flex items-center gap-1 px-3 py-2 rounded-lg bg-[#2962FF] text-white text-xs font-semibold disabled:opacity-40"
                   >
                     <BookmarkPlus className="w-3.5 h-3.5" />
                     Save Current
@@ -371,53 +414,59 @@ export const IndicatorsModal: React.FC<IndicatorsModalProps> = ({
                 </div>
 
                 <div className="space-y-1.5">
-                  {templates.map((tpl) => (
-                    <div
-                      key={tpl.id}
-                      className="flex items-center justify-between px-3 py-2 rounded border border-slate-200 dark:border-[#1E2634] bg-slate-50 dark:bg-[#0B0E14]"
-                    >
-                      <div className="min-w-0">
-                        <div className="text-xs font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
-                          <Layers className="w-3.5 h-3.5 text-[#2962FF]" />
-                          {tpl.name}
-                        </div>
-                        <div className="text-[11px] text-slate-500 dark:text-[#8A94A6] truncate">
-                          {tpl.indicators.map((i) => i.name).join(' · ')}
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-2 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onApplyTemplate(tpl);
-                            onClose();
-                          }}
-                          className="px-2.5 py-1 rounded bg-[#2962FF]/15 text-[#2962FF] text-xs font-semibold hover:bg-[#2962FF] hover:text-white"
-                        >
-                          Apply
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onDeleteTemplate(tpl.id)}
-                          className="p-1 text-slate-400 hover:text-[#F23645]"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
+                  {templates.length === 0 ? (
+                    <div className="py-10 text-center text-xs text-slate-400">
+                      Add indicators to your chart, then save them as a reusable template here.
                     </div>
-                  ))}
+                  ) : (
+                    templates.map((tpl) => (
+                      <div
+                        key={tpl.id}
+                        className="flex items-center justify-between px-3 py-2.5 rounded-lg border border-slate-200 dark:border-[#1E2634] bg-slate-50 dark:bg-[#0B0E14]"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
+                            <Layers className="w-3.5 h-3.5 text-[#2962FF]" />
+                            {tpl.name}
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-[#8A94A6] truncate">
+                            {tpl.indicators.map((i) => i.name).join(' · ')}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onApplyTemplate(tpl);
+                              onClose();
+                            }}
+                            className="px-2.5 py-1 rounded bg-[#2962FF]/15 text-[#2962FF] text-xs font-semibold hover:bg-[#2962FF] hover:text-white"
+                          >
+                            Apply
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onDeleteTemplate(tpl.id)}
+                            className="p-1 text-slate-400 hover:text-[#F23645]"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ))
+                  )}
                 </div>
               </div>
             )}
 
-            {(category === 'All' || category === 'Scripts') &&
+            {primaryTab === 'My scripts' &&
               customScripts.map((sc) => {
                 const enabled = sc.enabledOnSlots.includes(activeSlot.id);
                 return (
                   <div
                     key={sc.id}
                     onClick={() => onToggleCustomScript(sc.id)}
-                    className="flex items-center justify-between px-4 py-2.5 cursor-pointer hover:bg-slate-50 dark:hover:bg-[#191F2D]"
+                    className="flex items-center justify-between px-4 py-3 cursor-pointer hover:bg-slate-50 dark:hover:bg-[#191F2D]"
                   >
                     <div className="flex items-center gap-2.5">
                       <Code2 className="w-4 h-4 text-purple-400 shrink-0" />
@@ -431,8 +480,8 @@ export const IndicatorsModal: React.FC<IndicatorsModalProps> = ({
                       </div>
                     </div>
                     <span
-                      className={`text-xs font-medium ${
-                        enabled ? 'text-[#089981]' : 'text-[#2962FF]'
+                      className={`text-xs font-medium px-2.5 py-1 rounded ${
+                        enabled ? 'bg-[#089981]/15 text-[#089981]' : 'bg-[#2962FF]/10 text-[#2962FF]'
                       }`}
                     >
                       {enabled ? 'Active' : 'Apply'}
@@ -441,54 +490,77 @@ export const IndicatorsModal: React.FC<IndicatorsModalProps> = ({
                 );
               })}
 
-            {filtered.map((item) => (
-              <div
-                key={item.id}
-                className="flex items-center justify-between px-4 py-2.5 hover:bg-slate-50 dark:hover:bg-[#191F2D]"
-              >
-                <div
-                  onClick={() => handleQuickAdd(item)}
-                  className="flex-1 flex items-center gap-2.5 cursor-pointer min-w-0 pr-3"
-                >
-                  <Activity className="w-4 h-4 text-[#2962FF] shrink-0" />
-                  <div className="min-w-0">
-                    <div className="text-xs font-semibold text-slate-900 dark:text-white truncate">
-                      {item.name}
-                    </div>
-                    <div className="text-[11px] text-slate-500 dark:text-[#8A94A6] truncate">
-                      {item.category} · {item.pane === 'main' ? 'Overlay' : 'Sub-pane'} —{' '}
-                      {item.description}
-                    </div>
-                  </div>
+            {showCatalog &&
+              (filtered.length === 0 ? (
+                <div className="py-12 text-center text-xs text-slate-400">
+                  {primaryTab === 'Favorites'
+                    ? 'Tap the star icon on any Technical indicator to pin it to Favorites.'
+                    : 'No matching indicators found.'}
                 </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setConfiguring(item);
-                      setParamDraft({ ...item.defaultParams });
-                      setColorDraft(item.defaultColor);
-                      setSecondaryColorDraft(item.secondaryColor || '#60A5FA');
-                      setLineWidthDraft(1.6);
-                      setSourceDraft('close');
-                      setCommitOnCloseDraft(false);
-                      setTfVisibilityDraft('all');
-                    }}
-                    className="px-2 py-1 text-[11px] rounded border border-slate-200 dark:border-[#2A3447] text-slate-600 dark:text-slate-300 hover:border-[#2962FF]"
-                  >
-                    Config
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleQuickAdd(item)}
-                    className="p-1.5 rounded bg-[#2962FF]/10 text-[#2962FF] hover:bg-[#2962FF] hover:text-white transition-colors"
-                    title="Add Indicator"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              </div>
-            ))}
+              ) : (
+                filtered.map((item) => {
+                  const isFav = favoriteIndicators.includes(item.id);
+                  return (
+                    <div
+                      key={item.id}
+                      className="flex items-center justify-between px-4 py-2.5 hover:bg-slate-50 dark:hover:bg-[#191F2D]"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => onToggleFavoriteIndicator(item.id)}
+                        title={isFav ? 'Remove from Favorites' : 'Add to Favorites'}
+                        className="p-1 mr-2 text-slate-300 dark:text-white/20 hover:text-amber-400"
+                      >
+                        <Star
+                          className={`w-4 h-4 ${isFav ? 'text-amber-400' : ''}`}
+                          fill={isFav ? 'currentColor' : 'none'}
+                        />
+                      </button>
+                      <div
+                        onClick={() => handleQuickAdd(item)}
+                        className="flex-1 flex items-center gap-2.5 cursor-pointer min-w-0 pr-3"
+                      >
+                        <Activity className="w-4 h-4 text-[#2962FF] shrink-0" />
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                            {item.name}
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-[#8A94A6] truncate">
+                            {item.category} · {item.pane === 'main' ? 'Overlay' : 'Sub-pane'} —{' '}
+                            {item.description}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setConfiguring(item);
+                            setParamDraft({ ...item.defaultParams });
+                            setColorDraft(item.defaultColor);
+                            setSecondaryColorDraft(item.secondaryColor || '#60A5FA');
+                            setLineWidthDraft(1.6);
+                            setSourceDraft('close');
+                            setCommitOnCloseDraft(false);
+                            setTfVisibilityDraft('all');
+                          }}
+                          className="px-2 py-1 text-[11px] rounded border border-slate-200 dark:border-[#2A3447] text-slate-600 dark:text-slate-300 hover:border-[#2962FF]"
+                        >
+                          Config
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleQuickAdd(item)}
+                          className="p-1.5 rounded bg-[#2962FF]/10 text-[#2962FF] hover:bg-[#2962FF] hover:text-white transition-colors"
+                          title="Add Indicator"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })
+              ))}
           </div>
         )}
       </div>
